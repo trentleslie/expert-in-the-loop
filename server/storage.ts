@@ -24,6 +24,11 @@ import {
   type EvidenceStatus,
 } from "@shared/campaignConfig";
 import { recomputeEvidenceStatusTx, withTransactionRetry, recomputeAndPersistEvidenceStatus } from "./evidenceStatus";
+import {
+  computeKrippendorffAlphaFromVotes,
+  summarizeVoteDistribution,
+  type VoteDistributionResult,
+} from "./analyticsHelpers";
 import { db } from "./db";
 import { eq, and, sql, desc, count, not, inArray, lt, gte, between } from "drizzle-orm";
 
@@ -180,15 +185,7 @@ export interface IStorage {
     daysSinceLastActivity: number | null;
   }[]>;
   
-  getVoteDistribution(campaignId: string): Promise<{
-    binaryVotes: number;
-    numericVotes: number;
-    matchVotes: number;
-    noMatchVotes: number;
-    numericScoreDistribution: { score: number; count: number }[];
-    numericStats: { mean: number; median: number; stdDev: number } | null;
-    votesByDay: { date: string; binary: number; numeric: number }[];
-  }>;
+  getVoteDistribution(campaignId: string): Promise<VoteDistributionResult>;
   
   getReviewerStats(campaignId: string): Promise<{
     userId: string;
@@ -1156,110 +1153,17 @@ export class DatabaseStorage implements IStorage {
       .select({
         pairId: votes.pairId,
         userId: votes.userId,
+        scoringMode: votes.scoringMode,
         scoreBinary: votes.scoreBinary,
         scoreNumeric: votes.scoreNumeric,
-        scoringMode: votes.scoringMode,
+        scorePartition: votes.scorePartition,
+        scoreExclusion: votes.scoreExclusion,
       })
       .from(votes)
       .innerJoin(pairs, eq(votes.pairId, pairs.id))
       .where(and(eq(pairs.campaignId, campaignId), eq(votes.isActive, true)));
 
-    if (campaignVotes.length === 0) {
-      return { alpha: null, raterCount: 0, pairCount: 0, voteCount: 0 };
-    }
-
-    const raters = new Set<string>();
-    const pairIds = new Set<string>();
-    campaignVotes.forEach(v => {
-      raters.add(v.userId);
-      pairIds.add(v.pairId);
-    });
-
-    if (raters.size < 2) {
-      return { alpha: null, raterCount: raters.size, pairCount: pairIds.size, voteCount: campaignVotes.length };
-    }
-
-    const dataMatrix: Map<string, number[]> = new Map();
-    campaignVotes.forEach(v => {
-      if (!dataMatrix.has(v.pairId)) {
-        dataMatrix.set(v.pairId, []);
-      }
-      const score = v.scoringMode === "numeric"
-        ? (v.scoreNumeric ?? 3)
-        : (v.scoreBinary === "match" ? 1 : 0);
-      dataMatrix.get(v.pairId)!.push(score);
-    });
-
-    const unitsWithRatings = Array.from(dataMatrix.entries())
-      .filter(([_, scores]) => scores.length >= 2);
-
-    if (unitsWithRatings.length < 1) {
-      return { alpha: null, raterCount: raters.size, pairCount: pairIds.size, voteCount: campaignVotes.length };
-    }
-
-    let totalN = 0;
-    const valueCounts: Map<number, number> = new Map();
-    
-    unitsWithRatings.forEach(([_, scores]) => {
-      scores.forEach(score => {
-        totalN++;
-        valueCounts.set(score, (valueCounts.get(score) || 0) + 1);
-      });
-    });
-
-    if (totalN < 3) {
-      return { alpha: null, raterCount: raters.size, pairCount: pairIds.size, voteCount: campaignVotes.length };
-    }
-
-    let observedDisagreement = 0;
-    let totalPairingsWithinUnits = 0;
-
-    unitsWithRatings.forEach(([_, scores]) => {
-      const m = scores.length;
-      if (m < 2) return;
-      
-      for (let i = 0; i < m; i++) {
-        for (let j = i + 1; j < m; j++) {
-          const diff = scores[i] === scores[j] ? 0 : 1;
-          observedDisagreement += diff;
-          totalPairingsWithinUnits++;
-        }
-      }
-    });
-
-    if (totalPairingsWithinUnits === 0) {
-      return { alpha: null, raterCount: raters.size, pairCount: pairIds.size, voteCount: campaignVotes.length };
-    }
-
-    const Do = observedDisagreement / totalPairingsWithinUnits;
-
-    let expectedDisagreement = 0;
-    const values = Array.from(valueCounts.keys());
-    
-    for (let i = 0; i < values.length; i++) {
-      for (let j = i + 1; j < values.length; j++) {
-        const ni = valueCounts.get(values[i])!;
-        const nj = valueCounts.get(values[j])!;
-        const diff = values[i] === values[j] ? 0 : 1;
-        expectedDisagreement += ni * nj * diff;
-      }
-    }
-
-    const totalPairings = (totalN * (totalN - 1)) / 2;
-    const De = expectedDisagreement / totalPairings;
-
-    if (De === 0) {
-      return { alpha: 1, raterCount: raters.size, pairCount: pairIds.size, voteCount: campaignVotes.length };
-    }
-
-    const alpha = 1 - (Do / De);
-
-    return {
-      alpha: Math.max(-1, Math.min(1, Math.round(alpha * 1000) / 1000)),
-      raterCount: raters.size,
-      pairCount: pairIds.size,
-      voteCount: campaignVotes.length,
-    };
+    return computeKrippendorffAlphaFromVotes(campaignVotes);
   }
   
   async getCampaignAnalyticsSummary(visibleCampaignIds?: string[]): Promise<{
@@ -1330,87 +1234,21 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
   
-  async getVoteDistribution(campaignId: string): Promise<{
-    binaryVotes: number;
-    numericVotes: number;
-    matchVotes: number;
-    noMatchVotes: number;
-    numericScoreDistribution: { score: number; count: number }[];
-    numericStats: { mean: number; median: number; stdDev: number } | null;
-    votesByDay: { date: string; binary: number; numeric: number }[];
-  }> {
+  async getVoteDistribution(campaignId: string): Promise<VoteDistributionResult> {
     const campaignVotes = await db
       .select({
         scoringMode: votes.scoringMode,
         scoreBinary: votes.scoreBinary,
         scoreNumeric: votes.scoreNumeric,
+        scorePartition: votes.scorePartition,
+        scoreExclusion: votes.scoreExclusion,
         createdAt: votes.createdAt,
       })
       .from(votes)
       .innerJoin(pairs, eq(votes.pairId, pairs.id))
       .where(and(eq(pairs.campaignId, campaignId), eq(votes.isActive, true)));
 
-    let binaryVotes = 0, numericVotes = 0, matchVotes = 0, noMatchVotes = 0;
-    const numericScores: number[] = [];
-    const dayMap = new Map<string, { binary: number; numeric: number }>();
-    
-    campaignVotes.forEach(v => {
-      if (v.scoringMode === "numeric") {
-        numericVotes++;
-        if (v.scoreNumeric) numericScores.push(v.scoreNumeric);
-      } else {
-        binaryVotes++;
-        if (v.scoreBinary === "match") matchVotes++;
-        else if (v.scoreBinary === "no_match") noMatchVotes++;
-        // "unsure" is a binary vote but counts as neither match nor no_match
-      }
-      
-      const dateStr = new Date(v.createdAt).toISOString().split('T')[0];
-      if (!dayMap.has(dateStr)) {
-        dayMap.set(dateStr, { binary: 0, numeric: 0 });
-      }
-      const day = dayMap.get(dateStr)!;
-      if (v.scoringMode === "numeric") day.numeric++;
-      else day.binary++;
-    });
-    
-    const numericScoreDistribution: { score: number; count: number }[] = [];
-    for (let i = 1; i <= 5; i++) {
-      numericScoreDistribution.push({
-        score: i,
-        count: numericScores.filter(s => s === i).length,
-      });
-    }
-    
-    let numericStats: { mean: number; median: number; stdDev: number } | null = null;
-    if (numericScores.length > 0) {
-      const mean = numericScores.reduce((a, b) => a + b, 0) / numericScores.length;
-      const sorted = [...numericScores].sort((a, b) => a - b);
-      const median = sorted.length % 2 === 0 
-        ? (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2
-        : sorted[Math.floor(sorted.length / 2)];
-      const variance = numericScores.reduce((sum, s) => sum + Math.pow(s - mean, 2), 0) / numericScores.length;
-      const stdDev = Math.sqrt(variance);
-      numericStats = {
-        mean: Math.round(mean * 100) / 100,
-        median: Math.round(median * 100) / 100,
-        stdDev: Math.round(stdDev * 100) / 100,
-      };
-    }
-    
-    const votesByDay = Array.from(dayMap.entries())
-      .map(([date, counts]) => ({ date, ...counts }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-    
-    return {
-      binaryVotes,
-      numericVotes,
-      matchVotes,
-      noMatchVotes,
-      numericScoreDistribution,
-      numericStats,
-      votesByDay,
-    };
+    return summarizeVoteDistribution(campaignVotes);
   }
   
   async getReviewerStats(campaignId: string): Promise<{

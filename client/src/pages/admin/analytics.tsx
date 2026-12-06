@@ -86,11 +86,22 @@ type CampaignSummary = {
 type VoteDistribution = {
   binaryVotes: number;
   numericVotes: number;
+  partitionVotes: number;
+  exclusionVotes: number;
   matchVotes: number;
   noMatchVotes: number;
+  unsureVotes: number;
+  coherentVotes: number;
+  overMergeVotes: number;
   numericScoreDistribution: { score: number; count: number }[];
   numericStats: { mean: number; median: number; stdDev: number } | null;
-  votesByDay: { date: string; binary: number; numeric: number }[];
+  votesByDay: {
+    date: string;
+    binary: number;
+    numeric: number;
+    partition: number;
+    exclusion: number;
+  }[];
 };
 
 type ReviewerStat = {
@@ -164,7 +175,12 @@ type VotesOverTime = {
   cumulative: number;
 }[];
 
-const COLORS = ["hsl(var(--primary))", "hsl(var(--muted-foreground))", "hsl(var(--destructive))", "hsl(var(--accent))", "hsl(var(--secondary))"];
+const MODE_SERIES = [
+  { key: "binary", field: "binaryVotes", name: "Binary", color: "hsl(var(--chart-1))" },
+  { key: "numeric", field: "numericVotes", name: "Numeric", color: "hsl(var(--chart-2))" },
+  { key: "partition", field: "partitionVotes", name: "Partition", color: "hsl(var(--chart-4))" },
+  { key: "exclusion", field: "exclusionVotes", name: "Exclusion", color: "hsl(var(--chart-5))" },
+] as const;
 
 function CampaignCard({
   campaign,
@@ -257,15 +273,61 @@ function VoteDistributionSection({
 }) {
   const binaryLabels =
     config?.scoring.mode === "binary" ? config.scoring.binary.labels : null;
-  const modeData = [
-    { name: "Binary", value: data.binaryVotes || 0 },
-    { name: "Numeric", value: data.numericVotes || 0 },
-  ];
 
-  const binaryData = [
-    { name: binaryLabels?.positive ?? "Match", value: data.matchVotes || 0 },
-    { name: binaryLabels?.negative ?? "No Match", value: data.noMatchVotes || 0 },
-  ];
+  const activeModeSeries = MODE_SERIES.filter((m) => (data[m.field] || 0) > 0);
+  const visibleModeSeries =
+    activeModeSeries.length > 0 ? activeModeSeries : MODE_SERIES.slice(0, 2);
+  const modeData = visibleModeSeries.map((m) => ({
+    name: m.name,
+    value: data[m.field] || 0,
+    color: m.color,
+  }));
+
+  const showCoherenceCard =
+    (data.binaryVotes || 0) === 0 &&
+    ((data.partitionVotes || 0) > 0 || (data.exclusionVotes || 0) > 0);
+  const outcomeTitle = showCoherenceCard
+    ? "Concept Coherence Distribution"
+    : "Binary Vote Distribution";
+  const outcomeData = showCoherenceCard
+    ? [
+        {
+          name: "One concept",
+          value: data.coherentVotes || 0,
+          color: "hsl(var(--primary))",
+          kind: "positive" as const,
+        },
+        {
+          name: "Over-merge",
+          value: data.overMergeVotes || 0,
+          color: "hsl(var(--destructive))",
+          kind: "negative" as const,
+        },
+      ]
+    : [
+        {
+          name: binaryLabels?.positive ?? "Match",
+          value: data.matchVotes || 0,
+          color: "hsl(var(--primary))",
+          kind: "positive" as const,
+        },
+        {
+          name: binaryLabels?.negative ?? "No Match",
+          value: data.noMatchVotes || 0,
+          color: "hsl(var(--destructive))",
+          kind: "negative" as const,
+        },
+        ...((data.unsureVotes || 0) > 0
+          ? [
+              {
+                name: binaryLabels?.neutral ?? "Unsure",
+                value: data.unsureVotes,
+                color: "hsl(var(--muted-foreground))",
+                kind: "neutral" as const,
+              },
+            ]
+          : []),
+      ];
 
   // Numeric scale labels come from the campaign config (config.scoring.numeric.labels,
   // keyed by score value). Fall back gracefully to the bare score when unlabeled.
@@ -299,35 +361,33 @@ function VoteDistributionSection({
                   dataKey="value"
                   label={({ name, percent }) => `${name}: ${(percent * 100).toFixed(0)}%`}
                 >
-                  {modeData.map((_, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                  {modeData.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
                   ))}
                 </Pie>
                 <Tooltip />
               </PieChart>
             </ResponsiveContainer>
-            <div className="flex justify-center gap-4 text-sm">
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded" style={{ backgroundColor: COLORS[0] }} />
-                Binary: {(data.binaryVotes || 0).toLocaleString()}
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded" style={{ backgroundColor: COLORS[1] }} />
-                Numeric: {(data.numericVotes || 0).toLocaleString()}
-              </div>
+            <div className="flex flex-wrap justify-center gap-4 text-sm">
+              {modeData.map((entry) => (
+                <div key={entry.name} className="flex items-center gap-2">
+                  <div className="w-3 h-3 rounded" style={{ backgroundColor: entry.color }} />
+                  {entry.name}: {entry.value.toLocaleString()}
+                </div>
+              ))}
             </div>
           </CardContent>
         </Card>
-        
+
         <Card className="border-card-border">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Binary Vote Distribution</CardTitle>
+            <CardTitle className="text-sm font-medium">{outcomeTitle}</CardTitle>
           </CardHeader>
           <CardContent>
             <ResponsiveContainer width="100%" height={200}>
               <PieChart>
                 <Pie
-                  data={binaryData}
+                  data={outcomeData}
                   cx="50%"
                   cy="50%"
                   innerRadius={50}
@@ -336,26 +396,31 @@ function VoteDistributionSection({
                   dataKey="value"
                   label={({ name, percent }) => `${name}: ${(percent * 100).toFixed(0)}%`}
                 >
-                  <Cell fill="hsl(var(--primary))" />
-                  <Cell fill="hsl(var(--destructive))" />
+                  {outcomeData.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
+                  ))}
                 </Pie>
                 <Tooltip />
               </PieChart>
             </ResponsiveContainer>
-            <div className="flex justify-center gap-4 text-sm">
-              <div className="flex items-center gap-2">
-                <CheckCircle className="w-4 h-4 text-primary" />
-                {binaryLabels?.positive ?? "Match"}: {(data.matchVotes || 0).toLocaleString()}
-              </div>
-              <div className="flex items-center gap-2">
-                <XCircle className="w-4 h-4 text-destructive" />
-                {binaryLabels?.negative ?? "No Match"}: {(data.noMatchVotes || 0).toLocaleString()}
-              </div>
+            <div className="flex flex-wrap justify-center gap-4 text-sm">
+              {outcomeData.map((entry) => (
+                <div key={entry.name} className="flex items-center gap-2">
+                  {entry.kind === "positive" ? (
+                    <CheckCircle className="w-4 h-4 text-primary" />
+                  ) : entry.kind === "negative" ? (
+                    <XCircle className="w-4 h-4 text-destructive" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-muted-foreground" />
+                  )}
+                  {entry.name}: {entry.value.toLocaleString()}
+                </div>
+              ))}
             </div>
           </CardContent>
         </Card>
       </div>
-      
+
       {(data.numericVotes || 0) > 0 && (
         <Card className="border-card-border">
           <CardHeader className="pb-2">
@@ -379,7 +444,7 @@ function VoteDistributionSection({
           </CardContent>
         </Card>
       )}
-      
+
       {(data.votesByDay?.length || 0) > 1 && (
         <Card className="border-card-border">
           <CardHeader className="pb-2">
@@ -393,8 +458,15 @@ function VoteDistributionSection({
                 <YAxis tick={{ fontSize: 12 }} />
                 <Tooltip />
                 <Legend />
-                <Bar dataKey="binary" name="Binary" fill="hsl(var(--primary))" stackId="a" />
-                <Bar dataKey="numeric" name="Numeric" fill="hsl(var(--muted-foreground))" stackId="a" />
+                {visibleModeSeries.map((mode) => (
+                  <Bar
+                    key={mode.key}
+                    dataKey={mode.key}
+                    name={mode.name}
+                    fill={mode.color}
+                    stackId="a"
+                  />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
