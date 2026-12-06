@@ -211,7 +211,7 @@ function EditVoteDialog({
   const toggleExcluded = (id: string) =>
     setExcluded((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
 
-  const [partitionAssign, setPartitionAssign] = useState<Record<string, number>>(() =>
+  const [partitionAssign, setPartitionAssign] = useState<Map<string, number>>(() =>
     groupsToAssignment(pairMembers, vote?.scorePartition?.groups),
   );
   const editedPartitionGroups = useMemo(
@@ -219,9 +219,9 @@ function EditVoteDialog({
     [pairMembers, partitionAssign],
   );
   const partitionMaxGroups = scoring?.mode === "partition" ? scoring.partition.maxGroups : 8;
-  const partitionHighestGroup = Math.max(
+  const partitionHighestGroup = pairMembers.reduce(
+    (max, m) => Math.max(max, partitionAssign.get(m.id) ?? 0),
     0,
-    ...pairMembers.map((m) => partitionAssign[m.id] ?? 0),
   );
   const partitionGroupCount = Math.min(partitionMaxGroups, partitionHighestGroup + 2);
 
@@ -392,10 +392,14 @@ function EditVoteDialog({
                             key={g}
                             type="button"
                             size="sm"
-                            variant={(partitionAssign[m.id] ?? 0) === g ? "default" : "outline"}
+                            variant={(partitionAssign.get(m.id) ?? 0) === g ? "default" : "outline"}
                             className="h-6 w-6 p-0 text-xs font-semibold"
                             onClick={() =>
-                              setPartitionAssign((prev) => ({ ...prev, [m.id]: g }))
+                              setPartitionAssign((prev) => {
+                                const next = new Map(prev);
+                                next.set(m.id, g);
+                                return next;
+                              })
                             }
                             data-testid={`edit-partition-${m.id}-group-${g}`}
                           >

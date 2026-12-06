@@ -253,15 +253,19 @@ export function summarizeVoteDistribution(
     }
   }
 
-  const minScore = numericScores.length > 0 ? Math.min(1, ...numericScores) : 1;
-  const maxScore = numericScores.length > 0 ? Math.max(5, ...numericScores) : 5;
-  const numericScoreDistribution: { score: number; count: number }[] = [];
-  for (let i = minScore; i <= maxScore; i++) {
-    numericScoreDistribution.push({
-      score: i,
-      count: numericScores.filter((s) => s === i).length,
-    });
+  const scoreCounts = new Map<number, number>([
+    [1, 0],
+    [2, 0],
+    [3, 0],
+    [4, 0],
+    [5, 0],
+  ]);
+  for (const score of numericScores) {
+    scoreCounts.set(score, (scoreCounts.get(score) ?? 0) + 1);
   }
+  const numericScoreDistribution = Array.from(scoreCounts.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([score, count]) => ({ score, count }));
 
   let numericStats: { mean: number; median: number; stdDev: number } | null = null;
   if (numericScores.length > 0) {

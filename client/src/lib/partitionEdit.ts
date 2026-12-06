@@ -18,11 +18,11 @@ export function partitionGroupLabel(index: number): string {
 export function groupsToAssignment(
   members: readonly Pick<PairMember, "id">[],
   groups: readonly (readonly string[])[] | null | undefined,
-): Record<string, number> {
-  if (members.length === 0) return {};
+): Map<string, number> {
+  const assign = new Map<string, number>();
+  if (members.length === 0) return assign;
 
   const validIds = new Set(members.map((m) => m.id));
-  const assign: Record<string, number> = {};
 
   if (Array.isArray(groups)) {
     let nextGroup = 0;
@@ -30,8 +30,8 @@ export function groupsToAssignment(
       if (!Array.isArray(group)) continue;
       let added = false;
       for (const id of group) {
-        if (typeof id !== "string" || !validIds.has(id) || id in assign) continue;
-        assign[id] = nextGroup;
+        if (typeof id !== "string" || !validIds.has(id) || assign.has(id)) continue;
+        assign.set(id, nextGroup);
         added = true;
       }
       if (added) {
@@ -41,8 +41,8 @@ export function groupsToAssignment(
   }
 
   for (const member of members) {
-    if (!(member.id in assign)) {
-      assign[member.id] = 0;
+    if (!assign.has(member.id)) {
+      assign.set(member.id, 0);
     }
   }
 
@@ -57,13 +57,13 @@ export function groupsToAssignment(
  */
 export function assignmentToGroups(
   members: readonly Pick<PairMember, "id">[],
-  assignment: Readonly<Record<string, number>>,
+  assignment: ReadonlyMap<string, number>,
 ): string[][] {
   if (members.length === 0) return [];
 
   const byGroup = new Map<number, string[]>();
   for (const member of members) {
-    const raw = assignment[member.id];
+    const raw = assignment.get(member.id);
     const groupIndex =
       typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0;
     const bucket = byGroup.get(groupIndex);

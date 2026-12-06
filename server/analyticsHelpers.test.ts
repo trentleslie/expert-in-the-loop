@@ -323,4 +323,25 @@ describe("summarizeVoteDistribution", () => {
       { date: "2026-12-03", binary: 0, numeric: 0, partition: 0, exclusion: 2 },
     ]);
   });
+
+  it("handles extreme integer numeric scores directly without range-loop amplification", () => {
+    const votes: DistributionVoteRow[] = [
+      makeDistVote({ scoringMode: "numeric", scoreNumeric: 2147483647 }),
+      makeDistVote({ scoringMode: "numeric", scoreNumeric: -2147483648 }),
+      makeDistVote({ scoringMode: "numeric", scoreNumeric: 3 }),
+      makeDistVote({ scoringMode: "numeric", scoreNumeric: 2147483647 }),
+    ];
+
+    const dist = summarizeVoteDistribution(votes);
+
+    expect(dist.numericScoreDistribution).toEqual([
+      { score: -2147483648, count: 1 },
+      { score: 1, count: 0 },
+      { score: 2, count: 0 },
+      { score: 3, count: 1 },
+      { score: 4, count: 0 },
+      { score: 5, count: 0 },
+      { score: 2147483647, count: 2 },
+    ]);
+  });
 });
