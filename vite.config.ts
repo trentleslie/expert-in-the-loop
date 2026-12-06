@@ -1,9 +1,23 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { execSync } from "child_process";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 
+function getBuildSha(): string | null {
+  const fromEnv = process.env.BUILD_SHA?.trim();
+  if (fromEnv) return fromEnv.slice(0, 7);
+  try {
+    return execSync("git rev-parse --short HEAD", { encoding: "utf-8" }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export default defineConfig({
+  define: {
+    __BUILD_SHA__: JSON.stringify(getBuildSha()),
+  },
   plugins: [
     react(),
     runtimeErrorOverlay(),

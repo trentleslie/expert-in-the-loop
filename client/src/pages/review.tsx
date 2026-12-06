@@ -829,8 +829,8 @@ export default function ReviewPage() {
         ) : !pairData?.pair ? (
           <Card className="border-card-border">
             <CardContent className="flex flex-col items-center py-16">
-              <div className="p-4 rounded-full bg-green-500/10 mb-4">
-                <CheckCircle2 className="w-10 h-10 text-green-600 dark:text-green-400" />
+              <div className="p-4 rounded-full bg-success-bg mb-4">
+                <CheckCircle2 className="w-10 h-10 text-success" />
               </div>
               <h2 className="text-xl font-semibold text-foreground mb-2">
                 All Caught Up!
@@ -926,7 +926,7 @@ export default function ReviewPage() {
                       <Bot className="w-4 h-4 text-muted-foreground" />
                       <span>LLM Reasoning</span>
                       {!expandedPanels.includes("llm-reasoning") && (
-                        <span className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400 font-normal ml-2">
+                        <span className="flex items-center gap-1 text-xs text-warning font-normal ml-2">
                           <AlertTriangle className="w-3 h-3" />
                           Form your own judgment before expanding
                         </span>
@@ -934,9 +934,9 @@ export default function ReviewPage() {
                     </div>
                   </AccordionTrigger>
                   <AccordionContent className="pb-4 space-y-3">
-                    <div className="flex items-start gap-2 p-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-                      <p className="text-xs text-amber-700 dark:text-amber-300">
+                    <div className="flex items-start gap-2 p-2 rounded-md bg-warning-bg border border-warning-border">
+                      <AlertTriangle className="w-4 h-4 text-warning mt-0.5 shrink-0" />
+                      <p className="text-xs text-warning">
                         <strong>Bias Warning:</strong> LLM reasoning may anchor your judgment.
                         Consider forming your initial opinion before reviewing this section.
                       </p>

@@ -4,9 +4,9 @@ import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ThemeProvider } from "@/components/theme-provider";
 import { useAuth } from "@/lib/auth";
-import { AppLayout } from "@/components/app-layout";
+import { AppShell } from "@/components/AppShell";
+import { PhLogo } from "@/components/ph-logo";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import HomePage from "@/pages/home";
@@ -62,7 +62,7 @@ function ProtectedRoute({
     return <Redirect to="/" />;
   }
 
-  return <AppLayout>{children}</AppLayout>;
+  return <AppShell>{children}</AppShell>;
 }
 
 function PublicRoute({ children }: { children: React.ReactNode }) {
@@ -100,7 +100,8 @@ function readPostSignInRedirect(): string {
 function ClerkSignInPage() {
   const redirectUrl = readPostSignInRedirect();
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
+    <div className="min-h-screen bg-neutral-50 flex flex-col items-center justify-center p-4">
+      <PhLogo className="h-8 mb-6" />
       <SignIn
         routing="path"
         path="/login"
@@ -114,7 +115,8 @@ function ClerkSignInPage() {
 
 function ClerkSignUpPage() {
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
+    <div className="min-h-screen bg-neutral-50 flex flex-col items-center justify-center p-4">
+      <PhLogo className="h-8 mb-6" />
       <SignUp routing="path" path="/sign-up" signInUrl="/login" />
     </div>
   );
@@ -246,12 +248,10 @@ function App() {
       afterSignOutUrl="/login"
     >
       <QueryClientProvider client={queryClient}>
-        <ThemeProvider defaultTheme="system" storageKey="entity-validator-theme">
-          <TooltipProvider>
-            <Router />
-            <Toaster />
-          </TooltipProvider>
-        </ThemeProvider>
+        <TooltipProvider>
+          <Router />
+          <Toaster />
+        </TooltipProvider>
       </QueryClientProvider>
     </ClerkProvider>
   );

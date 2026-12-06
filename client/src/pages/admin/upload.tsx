@@ -645,8 +645,8 @@ function ImportResultsStep({
           <div className="flex flex-col items-center text-center space-y-4 py-4">
             {result.success ? (
               <>
-                <div className="w-14 h-14 rounded-full bg-green-500/10 flex items-center justify-center">
-                  <CheckCircle2 className="w-7 h-7 text-green-600 dark:text-green-400" />
+                <div className="w-14 h-14 rounded-full bg-success-bg flex items-center justify-center">
+                  <CheckCircle2 className="w-7 h-7 text-success" />
                 </div>
                 <div className="space-y-1">
                   <h3 className="text-lg font-semibold text-foreground">

@@ -75,17 +75,17 @@ function VoteCard({
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               {vote.scoringMode === "binary" ? (
                 vote.scoreBinary === "match" ? (
-                  <Badge className="bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20">
+                  <Badge className="bg-success-bg text-success border-success-border">
                     <ThumbsUp className="w-3 h-3 mr-1" />
                     {binaryVoteLabel(scoring, "match")}
                   </Badge>
                 ) : vote.scoreBinary === "unsure" ? (
-                  <Badge className="bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/20">
+                  <Badge className="bg-warning-bg text-warning border-warning-border">
                     <HelpCircle className="w-3 h-3 mr-1" />
                     {binaryVoteLabel(scoring, "unsure")}
                   </Badge>
                 ) : (
-                  <Badge className="bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20">
+                  <Badge className="bg-danger-bg text-danger border-danger-border">
                     <ThumbsDown className="w-3 h-3 mr-1" />
                     {binaryVoteLabel(scoring, "no_match")}
                   </Badge>

@@ -219,7 +219,7 @@ function CampaignCard({
         </div>
         
         {campaign.disagreementCount > 0 && (
-          <div className="flex items-center gap-1 text-sm text-amber-600 dark:text-amber-400">
+          <div className="flex items-center gap-1 text-sm text-warning">
             <AlertTriangle className="w-4 h-4" />
             {campaign.disagreementCount} high-disagreement pairs
           </div>

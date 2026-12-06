@@ -1,105 +1,104 @@
 /**
- * Design System Tokens
+ * Design System Tokens (Phenome Health Web App Design System)
  *
- * Centralized color and style definitions for consistent UI across the app.
- * All status indicators, confidence displays, and vote-related colors should
- * reference these tokens rather than hardcoding Tailwind classes.
+ * Centralized light-first color and style definitions for consistent UI across
+ * EITL, biomapper-ui, and ddharmon-ui.
  */
 
 // Campaign and entity status colors
 export const STATUS_COLORS = {
   active: {
-    bg: 'bg-green-500/10',
-    text: 'text-green-600 dark:text-green-400',
-    border: 'border-green-500/20',
-    dot: 'bg-green-500',
+    bg: 'bg-success-bg',
+    text: 'text-success',
+    border: 'border-success-border',
+    dot: 'bg-success',
   },
   draft: {
-    bg: 'bg-yellow-500/10',
-    text: 'text-yellow-600 dark:text-yellow-400',
-    border: 'border-yellow-500/20',
-    dot: 'bg-yellow-500',
+    bg: 'bg-warning-bg',
+    text: 'text-warning',
+    border: 'border-warning-border',
+    dot: 'bg-warning',
   },
   completed: {
-    bg: 'bg-blue-500/10',
-    text: 'text-blue-600 dark:text-blue-400',
-    border: 'border-blue-500/20',
-    dot: 'bg-blue-500',
+    bg: 'bg-info-bg',
+    text: 'text-info',
+    border: 'border-info-border',
+    dot: 'bg-info',
   },
   archived: {
-    bg: 'bg-gray-500/10',
-    text: 'text-gray-600 dark:text-gray-400',
-    border: 'border-gray-500/20',
-    dot: 'bg-gray-500',
+    bg: 'bg-neutral-100',
+    text: 'text-neutral-600',
+    border: 'border-neutral-200',
+    dot: 'bg-neutral-400',
   },
 } as const;
 
 // LLM confidence indicator colors
 export const CONFIDENCE_COLORS = {
   high: {
-    bg: 'bg-green-500 dark:bg-green-400',
-    text: 'text-green-600 dark:text-green-400',
+    bg: 'bg-success',
+    text: 'text-success',
   },
   medium: {
-    bg: 'bg-yellow-500 dark:bg-yellow-400',
-    text: 'text-yellow-600 dark:text-yellow-400',
+    bg: 'bg-warning',
+    text: 'text-warning',
   },
   low: {
-    bg: 'bg-red-500 dark:bg-red-400',
-    text: 'text-red-600 dark:text-red-400',
+    bg: 'bg-danger',
+    text: 'text-danger',
   },
 } as const;
 
 // Vote result badge colors
 export const VOTE_COLORS = {
   match: {
-    bg: 'bg-green-500/10',
-    text: 'text-green-600 dark:text-green-400',
-    border: 'border-green-500/20',
+    bg: 'bg-success-bg',
+    text: 'text-success',
+    border: 'border-success-border',
   },
   noMatch: {
-    bg: 'bg-red-500/10',
-    text: 'text-red-600 dark:text-red-400',
-    border: 'border-red-500/20',
+    bg: 'bg-danger-bg',
+    text: 'text-danger',
+    border: 'border-danger-border',
   },
   unsure: {
-    bg: 'bg-yellow-500/10',
-    text: 'text-yellow-600 dark:text-yellow-400',
-    border: 'border-yellow-500/20',
+    bg: 'bg-warning-bg',
+    text: 'text-warning',
+    border: 'border-warning-border',
   },
   skip: {
-    bg: 'bg-gray-500/10',
-    text: 'text-gray-600 dark:text-gray-400',
-    border: 'border-gray-500/20',
+    bg: 'bg-neutral-100',
+    text: 'text-neutral-600',
+    border: 'border-neutral-200',
   },
 } as const;
 
-// Numeric score colors (1=red → 3=yellow → 5=green)
+// Numeric score colors (1=red -> 3=amber -> 5=green)
 export const SCORE_COLORS = {
   1: {
-    bg: 'bg-red-500/10',
-    text: 'text-red-600 dark:text-red-400',
-    border: 'border-red-500/20',
+    bg: 'bg-danger-bg',
+    text: 'text-danger',
+    border: 'border-danger-border',
   },
   2: {
-    bg: 'bg-orange-500/10',
-    text: 'text-orange-600 dark:text-orange-400',
-    border: 'border-orange-500/20',
+    bg: 'bg-warning-bg',
+    text: 'text-warning',
+    border: 'border-warning-border',
   },
   3: {
-    bg: 'bg-yellow-500/10',
-    text: 'text-yellow-600 dark:text-yellow-400',
-    border: 'border-yellow-500/20',
+    bg: 'bg-neutral-100',
+    text: 'text-neutral-700',
+    border: 'border-neutral-300',
   },
   4: {
-    bg: 'bg-lime-500/10',
-    text: 'text-lime-600 dark:text-lime-400',
-    border: 'border-lime-500/20',
+    bg: 'bg-info-bg',
+    text: 'text-info',
+    border: 'border-info-border',
   },
   5: {
-    bg: 'bg-green-500/10',
-    text: 'text-green-600 dark:text-green-400',
-    border: 'border-green-500/20',
+    bg: 'bg-success-bg',
+    text: 'text-success',
+    border: 'border-success-border',
   },
 } as const;
 
