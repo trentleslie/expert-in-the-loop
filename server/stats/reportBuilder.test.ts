@@ -336,5 +336,49 @@ describe("reportBuilder & SSSOM serializer", () => {
     });
     expect(grpSssom).toContain("c1:k1\t[c1] Member One\tMetaboSynth\tskos:exactMatch\tCHEBI:GRP1");
     expect(grpSssom).not.toContain("semapv:Unmapped");
+
+    // #4832195513: Dissenting wrong_node suggestedId B must NOT override confirmed certificate target A
+    const certPair = makePair("cert1", {
+      itemShape: "single_entity",
+      targetId: "CHEBI:CONFIRMED_A",
+      targetText: "Confirmed Target A",
+      targetDataset: "CHEBI",
+      evidenceStatus: "expert_confirmed",
+    });
+    const certSssom = serializeSssomTsv({
+      campaignName: "Certificate SSSOM",
+      campaignId: "camp-cert",
+      config: { ...DEFAULT_CAMPAIGN_CONFIG, scoring: { mode: "certificate_review" } },
+      items: [
+        {
+          pair: certPair,
+          votes: [
+            makeVote("cert1", "u1", {
+              scoringMode: "certificate_review",
+              scoreBinary: null,
+              scoreCertificate: { verdict: "confirmed" },
+            }),
+            makeVote("cert1", "u2", {
+              scoringMode: "certificate_review",
+              scoreBinary: null,
+              scoreCertificate: { verdict: "confirmed" },
+            }),
+            makeVote("cert1", "u3", {
+              scoringMode: "certificate_review",
+              scoreBinary: null,
+              scoreCertificate: { verdict: "confirmed" },
+            }),
+            makeVote("cert1", "u4", {
+              scoringMode: "certificate_review",
+              scoreBinary: null,
+              scoreCertificate: { verdict: "wrong_node", suggestedId: "CHEBI:DISSENT_B" },
+            }),
+          ],
+          positiveRate: 0.75,
+        },
+      ],
+    });
+    expect(certSssom).toContain("CHEBI:CONFIRMED_A\tConfirmed Target A\tCHEBI");
+    expect(certSssom).not.toContain("CHEBI:DISSENT_B");
   });
 });

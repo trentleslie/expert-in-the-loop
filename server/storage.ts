@@ -541,23 +541,47 @@ export class DatabaseStorage implements IStorage {
     try {
       const config = await this.getCampaignConfig(campaignId);
       const resolved = resolveCampaignConfig(config);
-      const posteriorMap =
-        resolved.consensus.method === "dawid_skene"
-          ? await this.fitCampaignDawidSkene(db, campaignId, resolved)
-          : new Map<string, ItemPosterior>();
-
-      const campaignPairs = await db
-        .select({ id: pairs.id })
-        .from(pairs)
-        .where(eq(pairs.campaignId, campaignId))
-        .orderBy(pairs.id);
-
       let recomputed = 0;
-      for (const { id } of campaignPairs) {
-        await recomputeAndPersistEvidenceStatus(id, resolved, {
-          dawidSkenePosterior: posteriorMap.get(id) ?? null,
-        });
-        recomputed += 1;
+
+      if (resolved.consensus.method === "dawid_skene") {
+        recomputed = await withTransactionRetry(() =>
+          db.transaction(async (tx) => {
+            if (!isPgliteDb) {
+              await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+            }
+            // Acquire the same campaign-row lock as castVote so concurrent votes cannot
+            // commit between the campaign-wide EM fit and individual tier writes.
+            await tx.execute(
+              sql`SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaignId} FOR UPDATE`,
+            );
+            const posteriorMap = await this.fitCampaignDawidSkene(tx, campaignId, resolved);
+            const campaignPairs = await tx
+              .select({ id: pairs.id })
+              .from(pairs)
+              .where(eq(pairs.campaignId, campaignId))
+              .orderBy(pairs.id);
+
+            let count = 0;
+            for (const { id } of campaignPairs) {
+              await recomputeEvidenceStatusTx(tx, id, resolved, {
+                dawidSkenePosterior: posteriorMap.get(id) ?? null,
+              });
+              count += 1;
+            }
+            return count;
+          }),
+        );
+      } else {
+        const campaignPairs = await db
+          .select({ id: pairs.id })
+          .from(pairs)
+          .where(eq(pairs.campaignId, campaignId))
+          .orderBy(pairs.id);
+
+        for (const { id } of campaignPairs) {
+          await recomputeAndPersistEvidenceStatus(id, resolved);
+          recomputed += 1;
+        }
       }
 
       await db

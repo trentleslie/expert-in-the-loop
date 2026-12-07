@@ -501,13 +501,23 @@ function CertificateReviewControls({
       <div className="flex flex-wrap items-center justify-center gap-2">
         {CERTIFICATE_VERDICT_VALUES.map((verdict) => {
           const isSelected = value?.verdict === verdict;
+          const preservedSuggestedId =
+            value?.suggestedId && (verdict === "wrong_node" || verdict === value.verdict)
+              ? value.suggestedId
+              : undefined;
           return (
             <Button
               key={verdict}
               type="button"
               variant={value != null ? (isSelected ? "default" : "outline") : verdict === "confirmed" ? "default" : "outline"}
               className="h-10 px-4"
-              onClick={() => onSelect?.({ verdict })}
+              onClick={() =>
+                onSelect?.(
+                  preservedSuggestedId != null
+                    ? { verdict, suggestedId: preservedSuggestedId }
+                    : { verdict },
+                )
+              }
               disabled={isSubmitting || !onSelect}
               data-testid={`button-certificate-${verdict}`}
             >

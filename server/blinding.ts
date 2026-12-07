@@ -7,6 +7,21 @@ const AI_SOURCE_METADATA_KEYS = new Set([
   "chosen_kg_id_lipid_hint",
   "lipid_resolution",
   "mapping_status",
+  "kg_equivalent_ids",
+  "a_chosen_kg_id",
+  "b_chosen_kg_id",
+  "shared_identifiers",
+  "basis",
+  "bases",
+  "arm",
+  "one_to_one",
+  "ambiguous",
+  "needs_review",
+  "name_only",
+  "node",
+  "clean",
+  "multiplicity",
+  "broad",
 ]);
 
 function hashPairUser(pairId: string, userId: string): number {

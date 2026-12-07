@@ -87,6 +87,41 @@ describe("stripAiFieldsForClient", () => {
     expect(postReveal.resolutionCertificate).toEqual({ state: "resolved", structure_status: "verified" });
     expect(postReveal.candidates?.map((c) => c.id)).toEqual(preReveal.candidates?.map((c) => c.id));
   });
+
+  it("strips BioMapper harmonize_cohorts and harmonize_many automated fields in blind_ai and pre-reveal modes", () => {
+    const blindCfg: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      blinding: { aiVisibility: "blind_ai", randomizeCandidateOrder: false },
+    };
+    const reportPair: Pair = {
+      ...samplePair(),
+      sourceMetadata: {
+        members: [{ id: "c1:k1", text: "[c1] Synthetic Compound" }],
+        a_chosen_kg_id: "CHEBI:999",
+        b_chosen_kg_id: "CHEBI:999",
+        shared_identifiers: ["CHEBI:999"],
+        basis: "shared_curie",
+        bases: ["shared_curie"],
+        arm: "identifier",
+        one_to_one: true,
+        ambiguous: false,
+        needs_review: true,
+        name_only: false,
+        node: "CHEBI:999",
+        clean: false,
+        multiplicity: true,
+        broad: false,
+      },
+    };
+    const hidden = stripAiFieldsForClient(reportPair, blindCfg, "u1", false);
+    expect(hidden.sourceMetadata).toEqual({
+      members: [{ id: "c1:k1", text: "[c1] Synthetic Compound" }],
+    });
+    const shown = stripAiFieldsForClient(reportPair, blindCfg, "u1", true);
+    expect(shown.sourceMetadata).toEqual({
+      members: [{ id: "c1:k1", text: "[c1] Synthetic Compound" }],
+    });
+  });
 });
 
 describe("isRejectionVote", () => {

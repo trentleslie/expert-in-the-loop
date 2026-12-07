@@ -13,6 +13,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -282,7 +283,15 @@ function EditVoteDialog({
         scoreExclusion: scoringMode === "exclusion" ? { excluded: excludedIds } : null,
         scoreCandidate: scoringMode === "candidate_selection" ? scoreCandidate : null,
         scoreSssom: scoringMode === "sssom_relation" ? scoreSssom : null,
-        scoreCertificate: scoringMode === "certificate_review" ? scoreCertificate : null,
+        scoreCertificate:
+          scoringMode === "certificate_review" && scoreCertificate
+            ? {
+                verdict: scoreCertificate.verdict,
+                ...(scoreCertificate.suggestedId?.trim()
+                  ? { suggestedId: scoreCertificate.suggestedId.trim() }
+                  : {}),
+              }
+            : null,
         reasonCodes: reasonCodes.length > 0 ? reasonCodes : null,
         reviewerNotes: reviewerNotes || null,
       });
@@ -478,17 +487,48 @@ function EditVoteDialog({
               />
             </div>
           ) : scoringMode === "certificate_review" ? (
-            <div className="space-y-2">
+            <div className="space-y-3">
               <Label>Certificate Verdict</Label>
               <ScoringControls
                 scoring={scoring?.mode === "certificate_review" ? scoring : { mode: "certificate_review" }}
                 resolutionCertificate={vote.pair.resolutionCertificate}
                 certificateValue={scoreCertificate}
-                onCertificateSelect={setScoreCertificate}
+                onCertificateSelect={(next) =>
+                  setScoreCertificate((prev) => {
+                    const keepSuggested =
+                      next.suggestedId !== undefined
+                        ? next.suggestedId
+                        : prev?.suggestedId && (next.verdict === "wrong_node" || next.verdict === prev.verdict)
+                          ? prev.suggestedId
+                          : null;
+                    return keepSuggested
+                      ? { verdict: next.verdict, suggestedId: keepSuggested }
+                      : { verdict: next.verdict };
+                  })
+                }
                 onBinarySelect={() => {}}
                 onNumericSelect={() => {}}
                 onPartitionSelect={() => {}}
               />
+              {(scoreCertificate?.verdict === "wrong_node" || Boolean(scoreCertificate?.suggestedId)) && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-cert-suggested-id">Suggested replacement ID (optional)</Label>
+                  <Input
+                    id="edit-cert-suggested-id"
+                    value={scoreCertificate?.suggestedId ?? ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setScoreCertificate((prev) => ({
+                        verdict: prev?.verdict ?? "wrong_node",
+                        suggestedId: val.length > 0 ? val : null,
+                      }));
+                    }}
+                    placeholder="Enter replacement identifier (e.g., CHEBI:17761)"
+                    maxLength={128}
+                    data-testid="input-edit-certificate-suggested-id"
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-2">

@@ -630,26 +630,6 @@ function resolveSssomObject(
     }
   }
 
-  if (config.scoring.mode === "certificate_review") {
-    const suggestedCounts = new Map<string, number>();
-    for (const v of pairVotes) {
-      if (
-        v.scoreCertificate?.verdict === "wrong_node" &&
-        typeof v.scoreCertificate.suggestedId === "string" &&
-        v.scoreCertificate.suggestedId.trim() !== ""
-      ) {
-        const sid = v.scoreCertificate.suggestedId.trim();
-        suggestedCounts.set(sid, (suggestedCounts.get(sid) ?? 0) + 1);
-      }
-    }
-    const topSuggested = Array.from(suggestedCounts.entries()).sort(
-      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
-    )[0]?.[0];
-    if (topSuggested && pair.evidenceStatus === "expert_confirmed") {
-      return { ...lookupCandidateInfo(pair, topSuggested), rejectedByDisposition: false };
-    }
-  }
-
   return {
     objectId: pair.targetId ?? "",
     objectLabel: pair.targetText ?? "",
