@@ -89,7 +89,7 @@ function EntityBlock({
       ? "border-l-blue-500 bg-blue-500/5"
       : "border-l-purple-500 bg-purple-500/5";
   const labelClass =
-    side === "source" ? "text-blue-600 dark:text-blue-400" : "text-purple-600 dark:text-purple-400";
+    side === "source" ? "text-ph-navy" : "text-info";
 
   const metaEntries = Object.entries(metadata).filter(([, v]) => v !== "");
 

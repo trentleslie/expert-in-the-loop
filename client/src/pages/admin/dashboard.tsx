@@ -44,7 +44,7 @@ function MetricCard({
             <p className="text-sm text-muted-foreground">{label}</p>
             <p className="text-3xl font-semibold text-foreground mt-1">{value}</p>
             {change && (
-              <p className="text-xs text-green-600 dark:text-green-400 mt-1 flex items-center gap-1">
+              <p className="text-xs text-success mt-1 flex items-center gap-1">
                 <TrendingUp className="w-3 h-3" />
                 {change}
               </p>
@@ -71,10 +71,10 @@ function CampaignRow({ campaign }: { campaign: CampaignWithStats }) {
 
   const getStatusColor = (status: string) => {
     switch (status) {
-      case "active": return "bg-green-500/10 text-green-700 dark:text-green-400";
-      case "draft": return "bg-yellow-500/10 text-yellow-700 dark:text-yellow-400";
-      case "completed": return "bg-blue-500/10 text-blue-700 dark:text-blue-400";
-      case "archived": return "bg-muted text-muted-foreground";
+      case "active": return "bg-success-bg text-success border-success-border";
+      case "draft": return "bg-warning-bg text-warning border-warning-border";
+      case "completed": return "bg-info-bg text-info border-info-border";
+      case "archived": return "bg-neutral-100 text-neutral-600 border-neutral-200";
       default: return "";
     }
   };

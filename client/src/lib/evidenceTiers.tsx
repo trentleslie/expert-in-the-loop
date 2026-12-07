@@ -15,12 +15,7 @@ import {
 /**
  * Single source of truth for evidence-tier presentation across results,
  * analytics, and home progress. Every tier is encoded with BOTH a color and an
- * icon — color is never the sole signal (accessibility).
- *
- *  - label:      human-readable tier name
- *  - icon:       lucide icon paired with the tier
- *  - badgeClass: Tailwind classes for a badge (bg/text/border)
- *  - barColor:   hex color for chart segments / segmented progress bars
+ * icon so color is never the sole signal.
  */
 export const EVIDENCE_TIER_META: Record<
   EvidenceStatus,
@@ -29,37 +24,32 @@ export const EVIDENCE_TIER_META: Record<
   unreviewed: {
     label: "Unreviewed",
     icon: Clock,
-    badgeClass:
-      "bg-muted text-muted-foreground border-border",
-    barColor: "#9ca3af", // grey-400
+    badgeClass: "bg-neutral-100 text-neutral-600 border-neutral-200",
+    barColor: "#8892A3",
   },
   in_review: {
     label: "In Review",
     icon: Eye,
-    badgeClass:
-      "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20",
-    barColor: "#3b82f6", // blue-500
+    badgeClass: "bg-info-bg text-info border-info-border",
+    barColor: "#1E40AF",
   },
   expert_confirmed: {
     label: "Confirmed",
     icon: CheckCircle,
-    badgeClass:
-      "bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20",
-    barColor: "#22c55e", // green-500
+    badgeClass: "bg-success-bg text-success border-success-border",
+    barColor: "#005B33",
   },
   expert_rejected: {
     label: "Rejected",
     icon: XCircle,
-    badgeClass:
-      "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20",
-    barColor: "#ef4444", // red-500
+    badgeClass: "bg-danger-bg text-danger border-danger-border",
+    barColor: "#B91C1C",
   },
   disputed: {
     label: "Disputed",
     icon: AlertTriangle,
-    badgeClass:
-      "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-    barColor: "#f59e0b", // amber-500
+    badgeClass: "bg-warning-bg text-warning border-warning-border",
+    barColor: "#B45309",
   },
 };
 
@@ -76,7 +66,7 @@ export function asEvidenceStatus(value: string | null | undefined): EvidenceStat
 
 /**
  * Badge rendering a pair's stored evidence status with icon + label + color.
- * Reads the stored tier directly — no client-side consensus recomputation.
+ * Reads the stored tier directly with no client-side consensus recomputation.
  */
 export function EvidenceStatusBadge({
   status,

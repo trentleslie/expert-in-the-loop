@@ -1,17 +1,65 @@
 import type { Config } from "tailwindcss";
 
 export default {
-  darkMode: ["class"],
   content: ["./client/index.html", "./client/src/**/*.{js,jsx,ts,tsx}"],
   theme: {
     extend: {
       borderRadius: {
-        lg: ".5625rem", /* 9px */
-        md: ".375rem", /* 6px */
-        sm: ".1875rem", /* 3px */
+        sm: "2px",
+        DEFAULT: "4px",
+        md: "6px",
+        lg: "8px",
       },
       colors: {
-        // Flat / base colors (regular buttons)
+        // Phenome Health Design System palette
+        ph: {
+          navy: "#113682",
+          "navy-dark": "#0d2a68",
+          "navy-darker": "#0a1f4f",
+          crimson: "#E21C52",
+          "crimson-dark": "#c01746",
+          "crimson-darker": "#a3133b",
+          teal: "#3AC2CB",
+          green: "#005B33",
+          ink: "#0B152D",
+        },
+        neutral: {
+          0: "#FFFFFF",
+          50: "#FAFBFD",
+          100: "#F4F6FA",
+          200: "#E3E7EE",
+          300: "#C9D0DC",
+          400: "#8892A3",
+          500: "#5B6473",
+          600: "#3F4756",
+          700: "#2A3142",
+          900: "#0B152D",
+        },
+        success: {
+          DEFAULT: "#005B33",
+          bg: "#E6F2EC",
+          border: "#B8D9C7",
+        },
+        warning: {
+          DEFAULT: "#B45309",
+          bg: "#FEF3C7",
+          border: "#FCD34D",
+        },
+        danger: {
+          DEFAULT: "#B91C1C",
+          bg: "#FEE2E2",
+          border: "#FCA5A5",
+        },
+        info: {
+          DEFAULT: "#1E40AF",
+          bg: "#DBEAFE",
+          border: "#93C5FD",
+        },
+        "surface-chrome": "#00063D",
+        "on-chrome": "#FFFFFF",
+        "on-chrome-muted": "rgba(255, 255, 255, 0.68)",
+        "rule-on-chrome": "rgba(255, 255, 255, 0.15)",
+        // Semantic shadcn/ui mappings
         background: "hsl(var(--background) / <alpha-value>)",
         foreground: "hsl(var(--foreground) / <alpha-value>)",
         border: "hsl(var(--border) / <alpha-value>)",
@@ -73,19 +121,19 @@ export default {
         "sidebar-accent": {
           DEFAULT: "hsl(var(--sidebar-accent) / <alpha-value>)",
           foreground: "hsl(var(--sidebar-accent-foreground) / <alpha-value>)",
-          border: "var(--sidebar-accent-border)"
+          border: "var(--sidebar-accent-border)",
         },
         status: {
-          online: "rgb(34 197 94)",
-          away: "rgb(245 158 11)",
-          busy: "rgb(239 68 68)",
-          offline: "rgb(156 163 175)",
+          online: "#005B33",
+          away: "#B45309",
+          busy: "#B91C1C",
+          offline: "#8892A3",
         },
       },
       fontFamily: {
-        sans: ["Inter", "var(--font-sans)", "system-ui", "sans-serif"],
+        sans: ["var(--font-sans)"],
         serif: ["var(--font-serif)"],
-        mono: ["JetBrains Mono", "var(--font-mono)", "monospace"],
+        mono: ["var(--font-mono)"],
       },
       keyframes: {
         "accordion-down": {

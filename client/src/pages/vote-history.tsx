@@ -23,9 +23,21 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient as qc } from "@/lib/queryClient";
-import { binaryVoteLabel, numericVoteLabel } from "@/lib/scoringLabels";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  binaryVoteLabel,
+  exclusionVoteLabel,
+  numericVoteLabel,
+  partitionVoteLabel,
+} from "@/lib/scoringLabels";
+import {
+  assignmentToGroups,
+  groupsToAssignment,
+  partitionGroupLabel,
+} from "@/lib/partitionEdit";
 import { ScoringControls } from "@/components/ScoringControls";
 import type { CampaignConfig } from "@shared/campaignConfig";
+import { parseMembers } from "@shared/members";
 import {
   ArrowLeft,
   ThumbsUp,
@@ -73,21 +85,25 @@ function VoteCard({
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               {vote.scoringMode === "binary" ? (
                 vote.scoreBinary === "match" ? (
-                  <Badge className="bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20">
+                  <Badge className="bg-success-bg text-success border-success-border">
                     <ThumbsUp className="w-3 h-3 mr-1" />
                     {binaryVoteLabel(scoring, "match")}
                   </Badge>
                 ) : vote.scoreBinary === "unsure" ? (
-                  <Badge className="bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border-yellow-500/20">
+                  <Badge className="bg-warning-bg text-warning border-warning-border">
                     <HelpCircle className="w-3 h-3 mr-1" />
                     {binaryVoteLabel(scoring, "unsure")}
                   </Badge>
                 ) : (
-                  <Badge className="bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20">
+                  <Badge className="bg-danger-bg text-danger border-danger-border">
                     <ThumbsDown className="w-3 h-3 mr-1" />
                     {binaryVoteLabel(scoring, "no_match")}
                   </Badge>
                 )
+              ) : vote.scoringMode === "partition" ? (
+                <Badge variant="secondary">{partitionVoteLabel(vote.scorePartition?.groups)}</Badge>
+              ) : vote.scoringMode === "exclusion" ? (
+                <Badge variant="secondary">{exclusionVoteLabel(vote.scoreExclusion?.excluded)}</Badge>
               ) : (
                 <Badge variant="secondary">
                   Score: {vote.scoreNumeric != null ? numericVoteLabel(scoring, vote.scoreNumeric) : "—"}
@@ -177,7 +193,7 @@ function EditVoteDialog({
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [scoringMode, setScoringMode] = useState<"binary" | "numeric">(
+  const [scoringMode, setScoringMode] = useState<"binary" | "numeric" | "partition" | "exclusion">(
     vote?.scoringMode || "binary"
   );
   const [scoreBinary, setScoreBinary] = useState<"match" | "no_match" | "unsure" | null>(
@@ -187,6 +203,27 @@ function EditVoteDialog({
     vote?.scoreNumeric ?? null
   );
   const [reviewerNotes, setReviewerNotes] = useState(vote?.reviewerNotes || "");
+  // Shared pair members for both exclusion and partition editing.
+  const pairMembers = useMemo(() => parseMembers(vote?.pair.sourceMetadata), [vote?.pair.sourceMetadata]);
+  const [excluded, setExcluded] = useState<string[]>(vote?.scoreExclusion?.excluded ?? []);
+  // Only ids that are still members of the pair are shown and submitted.
+  const excludedIds = pairMembers.filter((m) => excluded.includes(m.id)).map((m) => m.id);
+  const toggleExcluded = (id: string) =>
+    setExcluded((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+
+  const [partitionAssign, setPartitionAssign] = useState<Map<string, number>>(() =>
+    groupsToAssignment(pairMembers, vote?.scorePartition?.groups),
+  );
+  const editedPartitionGroups = useMemo(
+    () => assignmentToGroups(pairMembers, partitionAssign),
+    [pairMembers, partitionAssign],
+  );
+  const partitionMaxGroups = scoring?.mode === "partition" ? scoring.partition.maxGroups : 8;
+  const partitionHighestGroup = pairMembers.reduce(
+    (max, m) => Math.max(max, partitionAssign.get(m.id) ?? 0),
+    0,
+  );
+  const partitionGroupCount = Math.min(partitionMaxGroups, partitionHighestGroup + 2);
 
   // Sync state when the vote prop changes (e.g. user opens a different vote for editing)
   useEffect(() => {
@@ -195,6 +232,10 @@ function EditVoteDialog({
       setScoreBinary(vote.scoreBinary ?? null);
       setScoreNumeric(vote.scoreNumeric ?? null);
       setReviewerNotes(vote.reviewerNotes || "");
+      setExcluded(vote.scoreExclusion?.excluded ?? []);
+      setPartitionAssign(
+        groupsToAssignment(parseMembers(vote.pair.sourceMetadata), vote.scorePartition?.groups),
+      );
     }
   }, [vote?.id]);
 
@@ -205,6 +246,8 @@ function EditVoteDialog({
         scoringMode,
         scoreBinary: scoringMode === "binary" ? scoreBinary : null,
         scoreNumeric: scoringMode === "numeric" ? scoreNumeric : null,
+        scorePartition: scoringMode === "partition" ? { groups: editedPartitionGroups } : null,
+        scoreExclusion: scoringMode === "exclusion" ? { excluded: excludedIds } : null,
         reviewerNotes: reviewerNotes || null,
       });
     },
@@ -286,6 +329,93 @@ function EditVoteDialog({
                 </Button>
               </div>
             </div>
+          ) : scoringMode === "exclusion" ? (
+            <div className="space-y-2">
+              <Label>Variables that do NOT belong</Label>
+              {pairMembers.length === 0 ? (
+                <p className="text-sm text-muted-foreground" data-testid="edit-exclusion-no-members">
+                  This pair has no member variables to review.
+                </p>
+              ) : (
+                <div className="space-y-2 overflow-y-auto max-h-[40vh]">
+                  {pairMembers.map((m) => {
+                    const isFlagged = excludedIds.includes(m.id);
+                    return (
+                      <label
+                        key={m.id}
+                        className={`flex items-start gap-3 rounded-md border p-2 cursor-pointer ${
+                          isFlagged ? "border-destructive bg-destructive/5" : "border-border"
+                        }`}
+                        data-testid={`edit-exclusion-member-${m.id}`}
+                      >
+                        <Checkbox
+                          checked={isFlagged}
+                          onCheckedChange={() => toggleExcluded(m.id)}
+                          className="mt-0.5 shrink-0"
+                          data-testid={`edit-exclusion-checkbox-${m.id}`}
+                        />
+                        <span className={`text-sm leading-snug ${isFlagged ? "line-through text-destructive" : ""}`}>
+                          {m.text}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="text-sm text-muted-foreground" data-testid="edit-exclusion-verdict">
+                {exclusionVoteLabel(excludedIds)}
+              </p>
+            </div>
+          ) : scoringMode === "partition" ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label>Concept Grouping</Label>
+                <Badge variant="secondary" data-testid="edit-partition-label">
+                  {partitionVoteLabel(editedPartitionGroups)}
+                </Badge>
+              </div>
+              {pairMembers.length === 0 ? (
+                <p className="text-sm text-muted-foreground" data-testid="edit-partition-no-members">
+                  No member variables to group for this pair.
+                </p>
+              ) : (
+                <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+                  {pairMembers.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-start gap-2.5 rounded-md border p-2"
+                      data-testid={`edit-partition-member-${m.id}`}
+                    >
+                      <div className="flex gap-1 flex-wrap pt-0.5 shrink-0">
+                        {Array.from({ length: partitionGroupCount }).map((_, g) => (
+                          <Button
+                            key={g}
+                            type="button"
+                            size="sm"
+                            variant={(partitionAssign.get(m.id) ?? 0) === g ? "default" : "outline"}
+                            className="h-6 w-6 p-0 text-xs font-semibold"
+                            onClick={() =>
+                              setPartitionAssign((prev) => {
+                                const next = new Map(prev);
+                                next.set(m.id, g);
+                                return next;
+                              })
+                            }
+                            data-testid={`edit-partition-${m.id}-group-${g}`}
+                          >
+                            {partitionGroupLabel(g)}
+                          </Button>
+                        ))}
+                      </div>
+                      <span className="text-sm leading-snug">{m.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Keep members in group A if they measure one concept; assign any distinct concept to another group.
+              </p>
+            </div>
           ) : (
             <div className="space-y-2">
               <Label>Your Score</Label>
@@ -297,6 +427,8 @@ function EditVoteDialog({
                   numericValue={scoreNumeric}
                   onNumericSelect={setScoreNumeric}
                   onBinarySelect={() => {}}
+                  members={[]}
+                  onPartitionSelect={() => {}}
                 />
               ) : (
                 // Fallback only when the campaign config hasn't loaded.
@@ -334,7 +466,11 @@ function EditVoteDialog({
           </Button>
           <Button
             onClick={() => updateMutation.mutate()}
-            disabled={updateMutation.isPending}
+            disabled={
+              updateMutation.isPending ||
+              ((scoringMode === "exclusion" || scoringMode === "partition") &&
+                pairMembers.length === 0)
+            }
             data-testid="button-save-vote"
           >
             {updateMutation.isPending ? "Saving..." : "Save Changes"}
