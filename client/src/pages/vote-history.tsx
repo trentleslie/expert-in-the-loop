@@ -36,7 +36,7 @@ import {
   partitionGroupLabel,
 } from "@/lib/partitionEdit";
 import { ScoringControls } from "@/components/ScoringControls";
-import type { CampaignConfig } from "@shared/campaignConfig";
+import type { CampaignConfig, ScoringMode } from "@shared/campaignConfig";
 import { parseMembers } from "@shared/members";
 import {
   ArrowLeft,
@@ -193,7 +193,7 @@ function EditVoteDialog({
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [scoringMode, setScoringMode] = useState<"binary" | "numeric" | "partition" | "exclusion">(
+  const [scoringMode, setScoringMode] = useState<ScoringMode>(
     vote?.scoringMode || "binary"
   );
   const [scoreBinary, setScoreBinary] = useState<"match" | "no_match" | "unsure" | null>(
@@ -248,6 +248,9 @@ function EditVoteDialog({
         scoreNumeric: scoringMode === "numeric" ? scoreNumeric : null,
         scorePartition: scoringMode === "partition" ? { groups: editedPartitionGroups } : null,
         scoreExclusion: scoringMode === "exclusion" ? { excluded: excludedIds } : null,
+        scoreCandidate: scoringMode === "candidate_selection" ? vote.scoreCandidate ?? null : null,
+        scoreSssom: scoringMode === "sssom_relation" ? vote.scoreSssom ?? null : null,
+        scoreCertificate: scoringMode === "certificate_review" ? vote.scoreCertificate ?? null : null,
         reviewerNotes: reviewerNotes || null,
       });
     },

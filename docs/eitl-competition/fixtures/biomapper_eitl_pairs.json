@@ -1,0 +1,56 @@
+{
+  "eitl_pairs": [
+    {
+      "source_id": "SYN:NODE_A",
+      "source_text": "Synthetic Folate Transport Protein A",
+      "source_dataset": "synth_cohort_alpha",
+      "target_id": "SYN:NODE_B",
+      "target_text": "Folylpolyglutamate Synthase Isoform B",
+      "target_dataset": "synth_cohort_beta",
+      "pair_type": "proteomics",
+      "resolution_layer": "authoritative_xref",
+      "llm_confidence": 0.94,
+      "llm_model": "biomapper-synth-v2",
+      "llm_reasoning": "Edge A-B aligns identical domain architecture across synthetic cohort alpha and beta."
+    },
+    {
+      "source_id": "SYN:NODE_B",
+      "source_text": "Folylpolyglutamate Synthase Isoform B",
+      "source_dataset": "synth_cohort_beta",
+      "target_id": "SYN:NODE_C",
+      "target_text": "Folate-Dependent Synthetase C",
+      "target_dataset": "synth_cohort_gamma",
+      "pair_type": "proteomics",
+      "resolution_layer": "authoritative_xref",
+      "llm_confidence": 0.91,
+      "llm_model": "biomapper-synth-v2",
+      "llm_reasoning": "Edge B-C shares conserved synthetic UniProt domain accession."
+    },
+    {
+      "source_id": "SYN:NODE_A",
+      "source_text": "Synthetic Folate Transport Protein A",
+      "source_dataset": "synth_cohort_alpha",
+      "target_id": "SYN:NODE_C",
+      "target_text": "Folate-Dependent Synthetase C",
+      "target_dataset": "synth_cohort_gamma",
+      "pair_type": "proteomics",
+      "resolution_layer": "ai_assisted",
+      "llm_confidence": 0.48,
+      "llm_model": "biomapper-synth-v2",
+      "llm_reasoning": "Triangle closure check A-C diverges in C-terminal motif; review for potential non-transitive chain."
+    },
+    {
+      "source_id": "SYN:LIP_01",
+      "source_text": "Synthetic Ceramide d18:1/24:0",
+      "source_dataset": "synth_cohort_alpha",
+      "target_id": "SYN:LIP_02",
+      "target_text": "Cer(d18:1/24:0)",
+      "target_dataset": "synth_cohort_beta",
+      "pair_type": "lipidomics",
+      "resolution_layer": "authoritative_xref",
+      "llm_confidence": 0.97,
+      "llm_model": "biomapper-synth-v2",
+      "llm_reasoning": "Exact acyl chain and sphingoid backbone equivalence."
+    }
+  ]
+}

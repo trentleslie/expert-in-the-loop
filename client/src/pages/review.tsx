@@ -46,8 +46,14 @@ import {
   FileText,
   Bot,
 } from "lucide-react";
-import type { Campaign, Pair } from "@shared/schema";
-import type { CampaignConfig } from "@shared/campaignConfig";
+import type {
+  Campaign,
+  CandidateVotePayload,
+  CertificateVotePayload,
+  Pair,
+  SssomVoteValue,
+} from "@shared/schema";
+import type { CampaignConfig, ScoringMode } from "@shared/campaignConfig";
 import { DEFAULT_CAMPAIGN_CONFIG } from "@shared/campaignConfig";
 import { parseMembers } from "@shared/members";
 
@@ -310,8 +316,8 @@ function KeyboardShortcuts({ scoring }: { scoring: CampaignConfig["scoring"] }) 
     );
   }
 
-  if (scoring.mode === "partition" || scoring.mode === "exclusion") {
-    // Partition grouping and exclusion selection are multi-step (no single-key vote); only Skip has a shortcut.
+  if (scoring.mode !== "binary") {
+    // Non-binary scoring modes (partition, exclusion, BioMapper modes) use Skip only.
     return (
       <div className="flex items-center justify-center gap-6 py-3 text-xs text-muted-foreground flex-wrap">
         <div className="flex items-center gap-1.5">
@@ -417,6 +423,15 @@ export default function ReviewPage() {
   } | {
     type: 'exclusion';
     value: string[]; // the member ids the reviewer flagged as not-belonging
+  } | {
+    type: 'candidate_selection';
+    value: CandidateVotePayload;
+  } | {
+    type: 'sssom_relation';
+    value: SssomVoteValue;
+  } | {
+    type: 'certificate_review';
+    value: CertificateVotePayload;
   } | null>(null);
 
   const [pendingSkip, setPendingSkip] = useState(false);
@@ -464,21 +479,39 @@ export default function ReviewPage() {
   }, [pairData?.pair?.id]);
 
   const voteMutation = useMutation({
-    mutationFn: async ({ pairId, scoreBinary, scoreNumeric, scorePartition, scoreExclusion, expertCode, notes, scoringMode }: {
+    mutationFn: async ({
+      pairId,
+      scoreBinary,
+      scoreNumeric,
+      scorePartition,
+      scoreExclusion,
+      scoreCandidate,
+      scoreSssom,
+      scoreCertificate,
+      expertCode,
+      notes,
+      scoringMode,
+    }: {
       pairId: string;
       scoreBinary: "match" | "no_match" | "unsure" | null;
       scoreNumeric: number | null;
       scorePartition: { groups: string[][] } | null;
       scoreExclusion: { excluded: string[] } | null;
+      scoreCandidate?: CandidateVotePayload | null;
+      scoreSssom?: SssomVoteValue | null;
+      scoreCertificate?: CertificateVotePayload | null;
       expertCode: string | null;
       notes: string;
-      scoringMode: "binary" | "numeric" | "partition" | "exclusion";
+      scoringMode: ScoringMode;
     }) => {
       return apiRequest("POST", `/api/pairs/${pairId}/vote`, {
         scoreBinary,
         scoreNumeric,
         scorePartition,
         scoreExclusion,
+        scoreCandidate: scoreCandidate ?? null,
+        scoreSssom: scoreSssom ?? null,
+        scoreCertificate: scoreCertificate ?? null,
         scoringMode,
         expertSelectedCode: expertCode,
         reviewerNotes: notes || null,
@@ -602,6 +635,51 @@ export default function ReviewPage() {
     });
   }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
 
+  const submitCandidateVote = useCallback((payload: CandidateVotePayload) => {
+    if (!pairData?.pair) return;
+    voteMutation.mutate({
+      pairId: pairData.pair.id,
+      scoreBinary: null,
+      scoreNumeric: null,
+      scorePartition: null,
+      scoreExclusion: null,
+      scoreCandidate: payload,
+      scoringMode: scoring.mode,
+      expertCode: expertSelectedCode,
+      notes: reviewerNotes,
+    });
+  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+
+  const submitSssomVote = useCallback((value: SssomVoteValue) => {
+    if (!pairData?.pair) return;
+    voteMutation.mutate({
+      pairId: pairData.pair.id,
+      scoreBinary: null,
+      scoreNumeric: null,
+      scorePartition: null,
+      scoreExclusion: null,
+      scoreSssom: value,
+      scoringMode: scoring.mode,
+      expertCode: expertSelectedCode,
+      notes: reviewerNotes,
+    });
+  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+
+  const submitCertificateVote = useCallback((payload: CertificateVotePayload) => {
+    if (!pairData?.pair) return;
+    voteMutation.mutate({
+      pairId: pairData.pair.id,
+      scoreBinary: null,
+      scoreNumeric: null,
+      scorePartition: null,
+      scoreExclusion: null,
+      scoreCertificate: payload,
+      scoringMode: scoring.mode,
+      expertCode: expertSelectedCode,
+      notes: reviewerNotes,
+    });
+  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+
   const submitSkip = useCallback(() => {
     if (!pairData?.pair) return;
     skipMutation.mutate(pairData.pair.id);
@@ -633,6 +711,24 @@ export default function ReviewPage() {
     else submitExclusionVote(excluded);
   }, [pairData?.pair, confirmBeforeSubmit, submitExclusionVote, exclusionMembers, exclusionFlagged]);
 
+  const handleCandidateVote = useCallback((payload: CandidateVotePayload) => {
+    if (!pairData?.pair) return;
+    if (confirmBeforeSubmit) setPendingVote({ type: 'candidate_selection', value: payload });
+    else submitCandidateVote(payload);
+  }, [pairData?.pair, confirmBeforeSubmit, submitCandidateVote]);
+
+  const handleSssomVote = useCallback((value: SssomVoteValue) => {
+    if (!pairData?.pair) return;
+    if (confirmBeforeSubmit) setPendingVote({ type: 'sssom_relation', value });
+    else submitSssomVote(value);
+  }, [pairData?.pair, confirmBeforeSubmit, submitSssomVote]);
+
+  const handleCertificateVote = useCallback((payload: CertificateVotePayload) => {
+    if (!pairData?.pair) return;
+    if (confirmBeforeSubmit) setPendingVote({ type: 'certificate_review', value: payload });
+    else submitCertificateVote(payload);
+  }, [pairData?.pair, confirmBeforeSubmit, submitCertificateVote]);
+
   const handleSkip = useCallback(() => {
     if (!pairData?.pair) return;
     if (confirmBeforeSubmit) setPendingSkip(true);
@@ -648,9 +744,22 @@ export default function ReviewPage() {
     if (pendingVote.type === 'binary') submitBinaryVote(pendingVote.value);
     else if (pendingVote.type === 'numeric') submitNumericVote(pendingVote.value);
     else if (pendingVote.type === 'partition') submitPartitionVote(pendingVote.value);
-    else submitExclusionVote(pendingVote.value);
+    else if (pendingVote.type === 'exclusion') submitExclusionVote(pendingVote.value);
+    else if (pendingVote.type === 'candidate_selection') submitCandidateVote(pendingVote.value);
+    else if (pendingVote.type === 'sssom_relation') submitSssomVote(pendingVote.value);
+    else submitCertificateVote(pendingVote.value);
     setPendingVote(null);
-  }, [pendingVote, pairData?.pair, submitBinaryVote, submitNumericVote, submitPartitionVote, submitExclusionVote]);
+  }, [
+    pendingVote,
+    pairData?.pair,
+    submitBinaryVote,
+    submitNumericVote,
+    submitPartitionVote,
+    submitExclusionVote,
+    submitCandidateVote,
+    submitSssomVote,
+    submitCertificateVote,
+  ]);
 
   const confirmSkip = useCallback(() => {
     if (!pairData?.pair) return;
@@ -881,12 +990,12 @@ export default function ReviewPage() {
                   />
                   <EntityCard
                     type="target"
-                    text={pairData.pair.targetText}
-                    dataset={pairData.pair.targetDataset}
-                    id={pairData.pair.targetId}
+                    text={pairData.pair.targetText ?? "(No mapped target)"}
+                    dataset={pairData.pair.targetDataset ?? "Unmapped"}
+                    id={pairData.pair.targetId ?? "-"}
                     metadata={pairData.pair.targetMetadata as Record<string, unknown> | null}
                     display={display}
-                    badgeLabel={anchorBadgeLabel(pairData.pair.targetDataset)}
+                    badgeLabel={anchorBadgeLabel(pairData.pair.targetDataset ?? "target")}
                   />
                 </>
               ) : (
@@ -901,9 +1010,9 @@ export default function ReviewPage() {
                   />
                   <EntityCard
                     type="target"
-                    text={pairData.pair.targetText}
-                    dataset={pairData.pair.targetDataset}
-                    id={pairData.pair.targetId}
+                    text={pairData.pair.targetText ?? "(No mapped target)"}
+                    dataset={pairData.pair.targetDataset ?? "Unmapped"}
+                    id={pairData.pair.targetId ?? "-"}
                     metadata={pairData.pair.targetMetadata as Record<string, unknown> | null}
                     display={display}
                   />
@@ -1043,6 +1152,10 @@ export default function ReviewPage() {
                 exclusionMemberCount={exclusionMembers.length}
                 exclusionExcludedCount={exclusionExcludedIds.length}
                 onExclusionSubmit={handleExclusionSubmit}
+                candidates={pairData?.pair?.candidates}
+                onCandidateSelect={handleCandidateVote}
+                onSssomSelect={handleSssomVote}
+                onCertificateSelect={handleCertificateVote}
               />
 
               <div className="flex justify-center">
@@ -1108,8 +1221,16 @@ export default function ReviewPage() {
                       : pendingVote?.type === 'exclusion'
                         ? (pendingVote.value.length === 0
                             ? 'One concept'
-                            : `Over-merge — ${pendingVote.value.length} flagged`)
-                        : ''}
+                            : `Over-merge - ${pendingVote.value.length} flagged`)
+                        : pendingVote?.type === 'candidate_selection'
+                          ? (pendingVote.value.disposition === 'selected' && pendingVote.value.selectedId
+                              ? pendingVote.value.selectedId
+                              : pendingVote.value.disposition)
+                          : pendingVote?.type === 'sssom_relation'
+                            ? pendingVote.value
+                            : pendingVote?.type === 'certificate_review'
+                              ? pendingVote.value.verdict
+                              : ''}
                 </p>
                 <p className="text-sm text-muted-foreground">
                   <strong>Notes:</strong> {reviewerNotes.trim() || 'No notes'}

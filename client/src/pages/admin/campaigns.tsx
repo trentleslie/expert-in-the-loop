@@ -818,6 +818,15 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
                   <Download className="w-4 h-4 mr-2" />
                   Export Results
                 </DropdownMenuItem>
+                {campaign.status === "archived" && (
+                  <DropdownMenuItem
+                    onClick={() => updateStatusMutation.mutate("active")}
+                    data-testid={`button-unarchive-${campaign.id}`}
+                  >
+                    <Play className="w-4 h-4 mr-2" />
+                    Restore Campaign
+                  </DropdownMenuItem>
+                )}
                 {campaign.status !== "archived" && (
                   <DropdownMenuItem 
                     onClick={() => updateStatusMutation.mutate("archived")}

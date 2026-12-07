@@ -2,18 +2,89 @@ import { sql, relations } from "drizzle-orm";
 import { pgTable, text, varchar, timestamp, uuid, boolean, integer, real, jsonb, pgEnum, unique, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
-import { campaignConfigSchema, type CampaignConfig, type EvidenceStatus } from "./campaignConfig";
+import {
+  campaignConfigSchema,
+  SCORING_MODE_VALUES,
+  type CampaignConfig,
+  type EvidenceStatus,
+  type ScoringMode,
+} from "./campaignConfig";
+
+export { SCORING_MODE_VALUES, type ScoringMode };
+
+export const ITEM_SHAPE_VALUES = [
+  "pair",
+  "single_entity",
+  "cohort_group",
+  "unmapped",
+] as const;
+export type ItemShape = (typeof ITEM_SHAPE_VALUES)[number];
+
+export const CANDIDATE_DISPOSITION_VALUES = [
+  "selected",
+  "none_match",
+  "mixture",
+  "unmappable",
+  "unsure",
+] as const;
+export type CandidateDisposition = (typeof CANDIDATE_DISPOSITION_VALUES)[number];
+
+export const SSSOM_VOTE_VALUES = [
+  "exactMatch",
+  "closeMatch",
+  "broadMatch",
+  "narrowMatch",
+  "relatedMatch",
+  "no_match",
+  "unsure",
+] as const;
+export type SssomVoteValue = (typeof SSSOM_VOTE_VALUES)[number];
+
+export const CERTIFICATE_VERDICT_VALUES = [
+  "confirmed",
+  "wrong_node",
+  "correct_refusal",
+  "missing_evidence",
+  "unsure",
+] as const;
+export type CertificateVerdict = (typeof CERTIFICATE_VERDICT_VALUES)[number];
+
+export const ADJUDICATION_STATUS_VALUES = [
+  "adjudicated_confirmed",
+  "adjudicated_rejected",
+  "deprecated",
+] as const;
+export type AdjudicationStatus = (typeof ADJUDICATION_STATUS_VALUES)[number];
+
+export type CandidateOption = {
+  id: string;
+  label: string;
+  dataset?: string | null;
+  score?: number | null;
+  curies?: string[];
+  isChosen?: boolean;
+  provenance?: Record<string, unknown>;
+};
+
+export type SentinelExpected = {
+  mode: ScoringMode;
+  expectedValue: unknown;
+  tolerance?: number;
+};
+
+export type CandidateVotePayload = {
+  selectedId: string | null;
+  disposition: CandidateDisposition;
+};
+
+export type CertificateVotePayload = {
+  verdict: CertificateVerdict;
+  suggestedId?: string | null;
+};
 
 // Enums
 export const userRoleEnum = pgEnum("user_role", ["reviewer", "admin"]);
 export const campaignStatusEnum = pgEnum("campaign_status", ["draft", "active", "completed", "archived"]);
-// NOTE: pairType is now free-text (the pair_type pgEnum was dropped in
-// migration-001). scoring_mode stays an enum (multi_criteria deferred — #5).
-// "exclusion" (reviewer flags a pair's members that don't belong to the concept) and
-// "partition" (reviewer groups a pair's members into concepts) were each added via
-// `ALTER TYPE scoring_mode ADD VALUE` — see scripts/migration-005-exclusion-scoring.sql
-// and scripts/migration-004-partition-scoring.sql.
-export const scoringModeEnum = pgEnum("scoring_mode", ["binary", "numeric", "exclusion", "partition"]);
 export const binaryScoreEnum = pgEnum("binary_score", ["match", "no_match", "unsure"]);
 // Campaign membership role — access control (owner/participant). One row per
 // (campaign,user); `role` distinguishes management rights from plain access.
@@ -80,12 +151,32 @@ export const pairs = pgTable("pairs", {
   sourceId: text("source_id").notNull(),
   sourceMetadata: jsonb("source_metadata"),
   
-  // Target item
-  targetText: text("target_text").notNull(),
-  targetDataset: text("target_dataset").notNull(),
-  targetId: text("target_id").notNull(),
+  // Target item (nullable for one-sided single_entity, cohort_group, or unmapped items)
+  targetText: text("target_text"),
+  targetDataset: text("target_dataset"),
+  targetId: text("target_id"),
   targetMetadata: jsonb("target_metadata"),
-  
+
+  // BioMapper shape, ranked candidate options, and resolution certificate
+  itemShape: text("item_shape").$type<ItemShape>().notNull().default("pair"),
+  candidates: jsonb("candidates").$type<CandidateOption[] | null>(),
+  resolutionCertificate: jsonb("resolution_certificate").$type<Record<string, unknown> | null>(),
+
+  // Calibration warmup and hidden sentinel ground truth
+  isSentinel: boolean("is_sentinel").notNull().default(false),
+  sentinelExpected: jsonb("sentinel_expected").$type<SentinelExpected | null>(),
+  isWarmup: boolean("is_warmup").notNull().default(false),
+  warmupExplanation: text("warmup_explanation"),
+
+  // Adjudication & deprecation metadata (pairs rows remain audit-preserving)
+  adjudicationStatus: text("adjudication_status").$type<AdjudicationStatus | null>(),
+  adjudicationPayload: jsonb("adjudication_payload").$type<Record<string, unknown> | null>(),
+  adjudicatedBy: varchar("adjudicated_by", { length: 255 }).references(() => users.id, { onUpdate: "cascade" }),
+  adjudicatedAt: timestamp("adjudicated_at"),
+  adjudicationReason: text("adjudication_reason"),
+  deprecatedReason: text("deprecated_reason"),
+  replacedByPairId: uuid("replaced_by_pair_id").references((): AnyPgColumn => pairs.id),
+
   // LLM matching metadata
   llmConfidence: real("llm_confidence"),
   llmModel: text("llm_model"),
@@ -118,7 +209,15 @@ export const votes = pgTable("votes", {
   // concept. Empty ⇒ coherent (one concept); non-empty ⇒ an over-merge. NULL for
   // binary/numeric votes. Additive jsonb column (db:push-safe).
   scoreExclusion: jsonb("score_exclusion").$type<{ excluded: string[] }>(),
-  scoringMode: scoringModeEnum("scoring_mode").notNull(),
+  // BioMapper scoring extensions
+  scoreCandidate: jsonb("score_candidate").$type<CandidateVotePayload | null>(),
+  scoreSssom: text("score_sssom").$type<SssomVoteValue | null>(),
+  scoreCertificate: jsonb("score_certificate").$type<CertificateVotePayload | null>(),
+  reasonCodes: jsonb("reason_codes").$type<string[] | null>(),
+  initialVote: jsonb("initial_vote").$type<Record<string, unknown> | null>(),
+  revealedAiAt: timestamp("revealed_ai_at"),
+  isWarmup: boolean("is_warmup").notNull().default(false),
+  scoringMode: text("scoring_mode").$type<ScoringMode>().notNull(),
   // Expert selection: alternative LOINC code selected when reviewer disagrees
   expertSelectedCode: text("expert_selected_code"),
   // Reviewer notes/reasoning for their decision
@@ -218,6 +317,27 @@ export const campaignMembershipsRelations = relations(campaignMemberships, ({ on
   }),
 }));
 
+// Stage-1 cognitive-forcing reveals (prevents reload bypass when human_first_reveal is enabled)
+export const voteReveals = pgTable("vote_reveals", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  pairId: uuid("pair_id").references(() => pairs.id).notNull(),
+  userId: varchar("user_id", { length: 255 }).references(() => users.id, { onUpdate: "cascade" }).notNull(),
+  initialVote: jsonb("initial_vote").$type<Record<string, unknown>>().notNull(),
+  revealedAt: timestamp("revealed_at").defaultNow().notNull(),
+}, (table) => ({
+  uniqueReveal: unique().on(table.pairId, table.userId),
+}));
+
+// Saved reusable CampaignConfig templates (#6)
+export const campaignTemplates = pgTable("campaign_templates", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  name: text("name").notNull(),
+  description: text("description"),
+  config: jsonb("config").$type<CampaignConfig>().notNull(),
+  createdBy: varchar("created_by", { length: 255 }).references(() => users.id, { onUpdate: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
 // Insert Schemas
 export const insertUserSchema = createInsertSchema(users).omit({
   createdAt: true,
@@ -257,23 +377,72 @@ export const updateCampaignDetailsSchema = z.object({
 });
 export type UpdateCampaignDetails = z.infer<typeof updateCampaignDetailsSchema>;
 
-export const insertPairSchema = createInsertSchema(pairs).omit({
+export const insertPairSchema = createInsertSchema(pairs, {
+  itemShape: z.enum(ITEM_SHAPE_VALUES).optional(),
+  adjudicationStatus: z.enum(ADJUDICATION_STATUS_VALUES).nullish(),
+  candidates: z
+    .array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        dataset: z.string().nullish(),
+        score: z.number().nullish(),
+        curies: z.array(z.string()).optional(),
+        isChosen: z.boolean().optional(),
+        provenance: z.record(z.unknown()).optional(),
+      }),
+    )
+    .nullish(),
+  resolutionCertificate: z.record(z.unknown()).nullish(),
+  sentinelExpected: z
+    .custom<SentinelExpected>(
+      (v) =>
+        typeof v === "object" &&
+        v !== null &&
+        "mode" in v &&
+        SCORING_MODE_VALUES.includes((v as { mode: ScoringMode }).mode),
+    )
+    .nullish(),
+  adjudicationPayload: z.record(z.unknown()).nullish(),
+}).omit({
   id: true,
   createdAt: true,
 });
 
 export const insertVoteSchema = createInsertSchema(votes, {
   // drizzle-zod widens a $type'd jsonb column to a loose shape; pin it to the real
-  // partition / exclusion contracts so InsertVote matches the columns' { groups: string[][] }
-  // and { excluded: string[] }.
+  // contracts so InsertVote stays strongly typed across all 7 modes.
+  scoringMode: z.enum(SCORING_MODE_VALUES),
   scorePartition: z.object({ groups: z.array(z.array(z.string())) }).nullish(),
   scoreExclusion: z.object({ excluded: z.array(z.string()) }).nullish(),
+  scoreCandidate: z
+    .object({
+      selectedId: z.string().nullable(),
+      disposition: z.enum(CANDIDATE_DISPOSITION_VALUES),
+    })
+    .nullish(),
+  scoreSssom: z.enum(SSSOM_VOTE_VALUES).nullish(),
+  scoreCertificate: z
+    .object({
+      verdict: z.enum(CERTIFICATE_VERDICT_VALUES),
+      suggestedId: z.string().nullable().optional(),
+    })
+    .nullish(),
+  reasonCodes: z.array(z.string()).nullish(),
+  initialVote: z.record(z.unknown()).nullish(),
 }).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
   supersededBy: true, // server-managed supersession chain
   isActive: true,
+});
+
+export const insertCampaignTemplateSchema = createInsertSchema(campaignTemplates, {
+  config: campaignConfigSchema,
+}).omit({
+  id: true,
+  createdAt: true,
 });
 
 export const insertAllowedDomainSchema = createInsertSchema(allowedDomains).omit({
@@ -320,6 +489,10 @@ export type InsertImportTemplate = z.infer<typeof insertImportTemplateSchema>;
 export type CampaignMembership = typeof campaignMemberships.$inferSelect;
 export type InsertCampaignMembership = z.infer<typeof insertCampaignMembershipSchema>;
 export type MembershipRole = (typeof membershipRoleEnum.enumValues)[number];
+
+export type VoteReveal = typeof voteReveals.$inferSelect;
+export type CampaignTemplate = typeof campaignTemplates.$inferSelect;
+export type InsertCampaignTemplate = z.infer<typeof insertCampaignTemplateSchema>;
 
 // Extended types for frontend
 export type CampaignWithStats = Campaign & {

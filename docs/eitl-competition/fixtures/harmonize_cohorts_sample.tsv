@@ -1,0 +1,5 @@
+cohort_a_key	cohort_a_name	cohort_b_key	cohort_b_name	arm	basis	llm_confidence	resolution_layer
+CA_SYN_001	Synthetic Creatine Kinase MB	CB_SYN_001	CK-MB Isoenzyme (Synthetic)	matched	Shared synthetic HGNC symbol and subunit stoichiometry	0.95	authoritative_xref
+CA_SYN_002	Synthetic Adiponectin HMW	CB_SYN_002	Adiponectin Total Polymer	review	Oligomerization state differs between assays (HMW vs total)	0.62	ai_assisted
+CA_SYN_003	Synthetic Taurine Conjugate Q	CB_SYN_003	Taurodeoxycholate Variant R	review	Isobaric bile salt ambiguity in synthetic LC-MS panel	0.54	ai_assisted
+CA_SYN_004	Unmatched Synthetic Lipid Peak 792			unresolved	No counterpart analyte quantified in cohort_b panel	0.0	unspecified

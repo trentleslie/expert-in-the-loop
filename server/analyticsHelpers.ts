@@ -19,6 +19,10 @@ export type DistributionVoteRow = {
   scoreNumeric: number | null;
   scorePartition: { groups: string[][] } | null;
   scoreExclusion: { excluded: string[] } | null;
+  scoreCandidate?: { selectedId: string | null; disposition: string } | null;
+  scoreSssom?: string | null;
+  scoreCertificate?: { verdict: string; suggestedId?: string | null } | null;
+  isWarmup?: boolean;
   createdAt: Date | string;
 };
 
@@ -212,6 +216,7 @@ export function summarizeVoteDistribution(
   >();
 
   for (const v of campaignVotes) {
+    if (v.isWarmup) continue;
     const created = new Date(v.createdAt);
     const dateStr = Number.isNaN(created.getTime())
       ? "unknown"
@@ -244,6 +249,21 @@ export function summarizeVoteDistribution(
         if (excluded.length === 0) coherentVotes++;
         else overMergeVotes++;
       }
+    } else if (v.scoringMode === "candidate_selection") {
+      const disp = v.scoreCandidate?.disposition;
+      if (disp === "selected") coherentVotes++;
+      else if (disp === "none_match" || disp === "mixture" || disp === "unmappable") overMergeVotes++;
+      else if (disp === "unsure") unsureVotes++;
+    } else if (v.scoringMode === "sssom_relation") {
+      const s = v.scoreSssom;
+      if (s === "no_match") overMergeVotes++;
+      else if (s === "unsure") unsureVotes++;
+      else if (s) coherentVotes++;
+    } else if (v.scoringMode === "certificate_review") {
+      const verdict = v.scoreCertificate?.verdict;
+      if (verdict === "confirmed" || verdict === "correct_refusal") coherentVotes++;
+      else if (verdict === "wrong_node" || verdict === "missing_evidence") overMergeVotes++;
+      else if (verdict === "unsure") unsureVotes++;
     } else {
       binaryVotes++;
       day.binary++;

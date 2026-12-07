@@ -4,6 +4,7 @@ import {
   CheckCircle,
   XCircle,
   AlertTriangle,
+  Archive,
   type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -50,6 +51,12 @@ export const EVIDENCE_TIER_META: Record<
     icon: AlertTriangle,
     badgeClass: "bg-warning-bg text-warning border-warning-border",
     barColor: "#B45309",
+  },
+  deprecated: {
+    label: "Deprecated",
+    icon: Archive,
+    badgeClass: "bg-neutral-100 text-neutral-600 border-neutral-300",
+    barColor: "#64748B",
   },
 };
 

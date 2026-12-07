@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
-import { getAuth, clerkClient } from "@clerk/express";
+import { clerkClient } from "@clerk/express";
 import multer from "multer";
 import { parse } from "csv-parse/sync";
 import {
@@ -12,15 +12,40 @@ import {
   exportFilename,
 } from "./exportSerializer";
 import { storage } from "./storage";
-import { requireAuth, requireAdmin } from "./auth";
+import {
+  getRequestAuth,
+  isLocalTestAuthEnabled,
+  LOCAL_TEST_AUTH_COOKIE,
+  requireAuth,
+  requireAdmin,
+} from "./auth";
 import { requireCampaignAccess, requireCampaignOwner } from "./campaignAccess";
 import { resolveMigrationEmail } from "./authMigration";
 import { isCampaignJoinable } from "./campaignMembership";
-import { insertCampaignSchema, insertVoteSchema, updateCampaignDetailsSchema, type InsertPair, type Campaign } from "@shared/schema";
+import {
+  ADJUDICATION_STATUS_VALUES,
+  CANDIDATE_DISPOSITION_VALUES,
+  CERTIFICATE_VERDICT_VALUES,
+  SSSOM_VOTE_VALUES,
+  insertCampaignSchema,
+  insertCampaignTemplateSchema,
+  insertVoteSchema,
+  updateCampaignDetailsSchema,
+  type InsertPair,
+  type Campaign,
+} from "@shared/schema";
 import { RESOLUTION_LAYER_VALUES, campaignConfigSchema } from "@shared/campaignConfig";
+import {
+  isSelfPair,
+  normalizeBiomapperPayload,
+  pairDedupKey,
+  type BiomapperFormat,
+} from "@shared/biomapperIngest";
 import { parseMembers } from "@shared/members";
 import { validatePartitionGroups } from "@shared/partitionVote";
 import { validateExcludedMembers } from "@shared/exclusionVote";
+import { evaluateExpectedVote, isRejectionVote, stripAiFieldsForClient } from "./blinding";
+import { computeSampleSize } from "./stats/sampleSize";
 import { z } from "zod";
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -28,22 +53,76 @@ const upload = multer({ storage: multer.memoryStorage() });
 // Global admins are superusers over every campaign (per the admin-superuser
 // ledger decision): they see all campaigns and bypass the per-campaign guard.
 function isAdminReq(req: Request): boolean {
-  return (getAuth(req).sessionClaims as Record<string, unknown>)?.role === "admin";
+  return (getRequestAuth(req).sessionClaims as Record<string, unknown>)?.role === "admin";
 }
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
+  // ==================== DEV-ONLY LOCAL TEST AUTH ROUTES ====================
+  if (isLocalTestAuthEnabled()) {
+    app.post("/api/__test/login-as", async (req, res) => {
+      try {
+        const { userId, email, displayName, role } = req.body ?? {};
+        if (!userId || typeof userId !== "string" || userId.trim() === "") {
+          return res.status(400).json({ message: "userId is required" });
+        }
+        const normalizedId = userId.trim();
+        const validRole: "reviewer" | "admin" = role === "admin" ? "admin" : "reviewer";
+        let user = await storage.getUser(normalizedId);
+        if (!user) {
+          user = await storage.createUser({
+            id: normalizedId,
+            email:
+              typeof email === "string" && email.trim() !== ""
+                ? email.trim()
+                : `${normalizedId}@test.local`,
+            displayName:
+              typeof displayName === "string" && displayName.trim() !== ""
+                ? displayName.trim()
+                : normalizedId,
+            role: validRole,
+          });
+        } else if (role !== undefined && user.role !== validRole) {
+          await storage.updateUserRole(normalizedId, validRole);
+          user = (await storage.getUser(normalizedId)) ?? user;
+        }
+        res.cookie(LOCAL_TEST_AUTH_COOKIE, normalizedId, {
+          httpOnly: true,
+          sameSite: "lax",
+          path: "/",
+        });
+        return res.json({ user });
+      } catch (error) {
+        console.error("Error in local test login:", error);
+        return res.status(500).json({ message: "Failed to set local test session" });
+      }
+    });
+
+    app.post("/api/__test/logout", (_req, res) => {
+      res.clearCookie(LOCAL_TEST_AUTH_COOKIE, { path: "/" });
+      return res.json({ success: true });
+    });
+  }
+
   // ==================== AUTH ROUTES ====================
 
   // Get current user (find-or-create on first call)
   // Uses requireAuth to enforce domain whitelist before creating local records
   app.get("/api/auth/me", requireAuth, async (req, res) => {
-    const auth = getAuth(req);
+    const auth = getRequestAuth(req);
     const userId = auth.userId!; // guaranteed by requireAuth
 
     try {
+      if (isLocalTestAuthEnabled()) {
+        const user = await storage.getUser(userId);
+        if (!user) {
+          return res.status(401).json({ message: "Local test user not provisioned" });
+        }
+        return res.json({ user });
+      }
+
       // Find by Clerk userId first, then fall back to email lookup
       // (handles migration from Google OAuth IDs to Clerk IDs)
       let user = await storage.getUser(userId);
@@ -77,15 +156,7 @@ export async function registerRoutes(
         }
       }
 
-      // Reconcile the Clerk session-token `role` claim with the authoritative DB
-      // role on EVERY login. requireAdmin reads `sessionClaims.role` (not the DB),
-      // so this is what actually gates admin. Comparing the claim we already have
-      // (no extra Clerk fetch) makes the cutover role-grant **self-healing**: if a
-      // prior sync failed, the next login retries because the token still lacks
-      // the claim. Isolated in its own try/catch so a transient Clerk API error
-      // can't 500 the auth check or block the user from getting their account
-      // (the worst case is they retry on their next login). Not bound to the
-      // once-per-user migrate branch, so a single failed write is never permanent.
+      // Reconcile the Clerk session-token `role` claim with the authoritative DB role.
       const claimRole = (auth.sessionClaims as Record<string, unknown> | undefined)?.role;
       if (user && user.role && claimRole !== user.role) {
         try {
@@ -115,7 +186,7 @@ export async function registerRoutes(
         const campaigns = await storage.getCampaignsWithStats();
         return res.json(campaigns);
       }
-      const campaigns = await storage.listCampaignsForUser(getAuth(req).userId!);
+      const campaigns = await storage.listCampaignsForUser(getRequestAuth(req).userId!);
       res.json(campaigns);
     } catch (error) {
       console.error("Error fetching campaigns:", error);
@@ -129,7 +200,7 @@ export async function registerRoutes(
       // Restrict distinct types to the reviewer's visible campaigns (admins: all).
       const visibleIds = isAdminReq(req)
         ? undefined
-        : await storage.getVisibleCampaignIds(getAuth(req).userId!);
+        : await storage.getVisibleCampaignIds(getRequestAuth(req).userId!);
       const types = await storage.getDistinctCampaignTypes(visibleIds);
       res.json(types);
     } catch (error) {
@@ -157,7 +228,7 @@ export async function registerRoutes(
     try {
       const validatedData = insertCampaignSchema.parse({
         ...req.body,
-        createdBy: getAuth(req).userId!,
+        createdBy: getRequestAuth(req).userId!,
         status: "draft",
       });
       const campaign = await storage.createCampaign(validatedData);
@@ -254,9 +325,7 @@ export async function registerRoutes(
   });
 
   // Upload pairs to campaign (admin only)
-  // Accepts two formats:
-  //   1. multipart/form-data with a "file" field (CSV or JSON file upload)
-  //   2. application/json body with a "pairs" array (pre-mapped data from the column mapping wizard)
+  // Accepts multipart .json/.csv/.tsv files OR application/json BioMapper/pre-mapped payloads.
   app.post("/api/campaigns/:id/pairs", requireAdmin, upload.single("file"), async (req, res) => {
     try {
       const campaignId = req.params.id;
@@ -267,115 +336,113 @@ export async function registerRoutes(
       }
 
       let pairsData: InsertPair[] = [];
+      let detectedFormat: BiomapperFormat = "generic";
+      const formatHintRaw =
+        typeof req.body?.format === "string"
+          ? (req.body.format as BiomapperFormat)
+          : typeof req.query?.format === "string"
+            ? (req.query.format as BiomapperFormat)
+            : undefined;
 
       if (req.is("application/json")) {
-        // ── JSON body path (pre-mapped pairs from column mapping wizard) ──────
-        const { pairs: rawPairs } = req.body;
+        const body = req.body ?? {};
+        const hasKnownPayload =
+          Array.isArray(body) ||
+          Array.isArray(body.pairs) ||
+          Array.isArray(body.results) ||
+          Array.isArray(body.entities) ||
+          Array.isArray(body.mappings) ||
+          Array.isArray(body.eitl_pairs) ||
+          Array.isArray(body.links) ||
+          Array.isArray(body.groups) ||
+          Array.isArray(body.review) ||
+          Array.isArray(body.unresolved);
 
-        if (!Array.isArray(rawPairs) || rawPairs.length === 0) {
-          return res.status(400).json({ message: "Request body must contain a non-empty 'pairs' array" });
+        if (!hasKnownPayload) {
+          return res.status(400).json({ message: "Request body must contain a non-empty items payload" });
         }
 
-        // Validate each pair has the required fields. pairType is now free-text
-        // (defaults to the campaign type) — no fixed allowlist.
-        const invalidPairs: number[] = [];
-
-        pairsData = rawPairs.map((p: any, idx: number) => {
-          const pairType = p.pair_type || p.pairType || campaign.campaignType;
-          const sourceText = p.source_text || p.sourceText;
-          const sourceDataset = p.source_dataset || p.sourceDataset;
-          const sourceId = p.source_id || p.sourceId;
-          const targetText = p.target_text || p.targetText;
-          const targetDataset = p.target_dataset || p.targetDataset;
-          const targetId = p.target_id || p.targetId;
-
-          if (!sourceText || !sourceId || !targetText || !targetId) {
-            invalidPairs.push(idx);
-          }
-
-          return {
-            campaignId,
-            pairType,
-            resolutionLayer: p.resolution_layer || p.resolutionLayer || "unspecified",
-            sourceText: sourceText || "",
-            sourceDataset: sourceDataset || "Unknown",
-            sourceId: sourceId || "",
-            sourceMetadata: p.source_metadata || p.sourceMetadata || null,
-            targetText: targetText || "",
-            targetDataset: targetDataset || "Unknown",
-            targetId: targetId || "",
-            targetMetadata: p.target_metadata || p.targetMetadata || null,
-            llmConfidence: p.llm_confidence !== undefined
-              ? parseFloat(p.llm_confidence)
-              : (p.llmConfidence !== undefined ? parseFloat(p.llmConfidence) : null),
-            llmModel: p.llm_model || p.llmModel || null,
-            llmReasoning: p.llm_reasoning || p.llmReasoning || null,
-          };
+        const normalized = normalizeBiomapperPayload(body, {
+          campaignId,
+          defaultPairType: campaign.campaignType,
+          formatHint: formatHintRaw,
         });
 
-        if (invalidPairs.length > 0) {
+        if (normalized.invalidIndices.length > 0) {
           return res.status(400).json({
-            message: `${invalidPairs.length} pair(s) are missing required fields (sourceText, sourceId, targetText, targetId).`,
-            invalidIndices: invalidPairs,
+            message: `${normalized.invalidIndices.length} item(s) are missing required sourceText/sourceId fields.`,
+            invalidIndices: normalized.invalidIndices,
           });
         }
+        if (normalized.pairs.length === 0) {
+          return res.status(400).json({ message: "Request body must contain at least one valid item" });
+        }
+
+        pairsData = normalized.pairs;
+        detectedFormat = normalized.format;
       } else {
-        // ── File upload path (existing behavior) ────────────────────────────
         if (!req.file) {
           return res.status(400).json({ message: "No file uploaded" });
         }
 
         const fileContent = req.file.buffer.toString("utf-8");
+        const trimmed = fileContent.trim();
+        const isJsonUpload =
+          req.file.mimetype === "application/json" ||
+          req.file.originalname.endsWith(".json") ||
+          trimmed.startsWith("{") ||
+          trimmed.startsWith("[");
 
-        if (req.file.mimetype === "application/json" || req.file.originalname.endsWith(".json")) {
-          // Parse JSON file
-          const parsed = JSON.parse(fileContent);
-          const rawPairs = parsed.pairs || parsed;
+        if (isJsonUpload) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(fileContent);
+          } catch {
+            return res.status(400).json({ message: "Uploaded JSON file is not valid JSON." });
+          }
 
-          pairsData = rawPairs.map((p: any) => ({
+          const normalized = normalizeBiomapperPayload(parsed, {
             campaignId,
-            pairType: p.pair_type || p.pairType || campaign.campaignType,
-            resolutionLayer: p.resolution_layer || p.resolutionLayer || "unspecified",
-            sourceText: p.source_text || p.sourceText,
-            sourceDataset: p.source_dataset || p.sourceDataset,
-            sourceId: p.source_id || p.sourceId,
-            sourceMetadata: p.source_metadata || p.sourceMetadata || null,
-            targetText: p.target_text || p.targetText,
-            targetDataset: p.target_dataset || p.targetDataset,
-            targetId: p.target_id || p.targetId,
-            targetMetadata: p.target_metadata || p.targetMetadata || null,
-            llmConfidence: p.llm_confidence !== undefined ? parseFloat(p.llm_confidence) : (p.llmConfidence !== undefined ? p.llmConfidence : null),
-            llmModel: p.llm_model || p.llmModel || null,
-            llmReasoning: p.llm_reasoning || p.llmReasoning || null,
-          }));
+            defaultPairType: campaign.campaignType,
+            formatHint: formatHintRaw,
+          });
+          if (normalized.invalidIndices.length > 0) {
+            return res.status(400).json({
+              message: `${normalized.invalidIndices.length} item(s) are missing required sourceText/sourceId fields.`,
+              invalidIndices: normalized.invalidIndices,
+            });
+          }
+          if (normalized.pairs.length === 0) {
+            return res.status(400).json({ message: "Uploaded JSON file contains no valid items." });
+          }
+
+          pairsData = normalized.pairs;
+          detectedFormat = normalized.format;
         } else {
-          // Parse CSV file
+          const firstLine = fileContent.split(/\r?\n/)[0] || "";
+          const tabCount = (firstLine.match(/\t/g) || []).length;
+          const commaCount = (firstLine.match(/,/g) || []).length;
+          const delimiter =
+            req.file.originalname.endsWith(".tsv") || tabCount > commaCount ? "\t" : ",";
+
           const records = parse(fileContent, {
             columns: true,
+            delimiter,
             skip_empty_lines: true,
             trim: true,
-          });
+          }) as Record<string, unknown>[];
 
-          // Standard field columns are mapped explicitly; ALL other columns are
-          // preserved verbatim in sourceMetadata (no LOINC-specific fallbacks or
-          // hardcoded metadata keys). For precise source/target metadata splits,
-          // use the column-mapping wizard (JSON path above). Stored as raw
-          // strings — downstream renders them text-only (never as HTML).
           const STANDARD_COLS = new Set([
             "source_text", "source_dataset", "source_id", "source_metadata",
             "target_text", "target_dataset", "target_id", "target_metadata",
             "pair_type", "resolution_layer", "llm_confidence", "confidence_score",
-            "llm_model", "llm_reasoning",
+            "llm_model", "llm_reasoning", "item_shape", "candidates", "resolution_certificate",
+            "is_warmup", "warmup_explanation", "is_sentinel", "sentinel_expected",
           ]);
 
-          // A malformed JSON cell in a metadata column must yield a descriptive
-          // 400 (which row + column), not throw synchronously inside .map() and
-          // surface as an opaque 500. Collect failures and reject as a batch —
-          // mirrors the resolution_layer validation just below.
-          // `row` is 1-based (row 1 = first data row after the header) so the
-          // error maps directly to the user's file without mental arithmetic.
           const metadataErrors: { row: number; column: string }[] = [];
-          const parseMetadataCell = (raw: string, column: string, index: number): any => {
+          const parseMetadataCell = (raw: unknown, column: string, index: number): unknown => {
+            if (typeof raw !== "string" || raw.trim() === "") return null;
             try {
               return JSON.parse(raw);
             } catch {
@@ -384,35 +451,26 @@ export async function registerRoutes(
             }
           };
 
-          pairsData = records.map((row: any, index: number) => {
+          const preppedRows = records.map((row, index) => {
             const extraMetadata: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(row)) {
               if (!STANDARD_COLS.has(key) && value !== "" && value != null) {
                 extraMetadata[key] = value;
               }
             }
+            const parsedSourceMeta = row.source_metadata
+              ? parseMetadataCell(row.source_metadata, "source_metadata", index)
+              : Object.keys(extraMetadata).length > 0
+                ? extraMetadata
+                : null;
+            const parsedTargetMeta = row.target_metadata
+              ? parseMetadataCell(row.target_metadata, "target_metadata", index)
+              : null;
 
             return {
-              campaignId,
-              pairType: row.pair_type || campaign.campaignType,
-              resolutionLayer: row.resolution_layer || "unspecified",
-              sourceText: row.source_text,
-              sourceDataset: row.source_dataset || "Unknown",
-              sourceId: row.source_id,
-              sourceMetadata: row.source_metadata
-                ? parseMetadataCell(row.source_metadata, "source_metadata", index)
-                : (Object.keys(extraMetadata).length > 0 ? extraMetadata : null),
-              targetText: row.target_text,
-              targetDataset: row.target_dataset || "Unknown",
-              targetId: row.target_id,
-              targetMetadata: row.target_metadata
-                ? parseMetadataCell(row.target_metadata, "target_metadata", index)
-                : null,
-              llmConfidence: row.llm_confidence
-                ? parseFloat(row.llm_confidence)
-                : (row.confidence_score ? parseFloat(row.confidence_score) : null),
-              llmModel: row.llm_model || null,
-              llmReasoning: row.llm_reasoning || null,
+              ...row,
+              source_metadata: parsedSourceMeta,
+              target_metadata: parsedTargetMeta,
             };
           });
 
@@ -422,12 +480,25 @@ export async function registerRoutes(
               errors: metadataErrors,
             });
           }
+
+          const normalized = normalizeBiomapperPayload(preppedRows, {
+            campaignId,
+            defaultPairType: campaign.campaignType,
+            formatHint: formatHintRaw,
+          });
+          if (normalized.invalidIndices.length > 0) {
+            return res.status(400).json({
+              message: `${normalized.invalidIndices.length} row(s) are missing required sourceText/sourceId fields.`,
+              invalidIndices: normalized.invalidIndices,
+            });
+          }
+
+          pairsData = normalized.pairs;
+          detectedFormat = normalized.format;
         }
       }
 
-      // ── Provenance validation ────────────────────────────────────────────
-      // resolutionLayer flows to downstream exports — reject unknown values
-      // rather than silently mislabeling provenance.
+      // Provenance validation
       const invalidLayers = pairsData
         .map((p, i) => ({ i, rl: p.resolutionLayer }))
         .filter((x) => x.rl != null && !(RESOLUTION_LAYER_VALUES as readonly string[]).includes(x.rl));
@@ -438,41 +509,33 @@ export async function registerRoutes(
         });
       }
 
-      // ── Same-source filtering (config-driven, opt-in per campaign) ─────────
-      // Only filters when the campaign enables sourcePrefixFilter, using its
-      // configured prefixes (no hardcoded arivale_/il10k_/ukbb_ list).
+      // Same-source filtering (opt-in per campaign; bypassed automatically for one-sided items)
       const config = await storage.getCampaignConfig(campaignId);
       let sameSourcePairs: string[] = [];
       let crossSourcePairsData = pairsData;
       if (config.import.sourcePrefixFilter) {
         const prefixes = config.import.sourcePrefixes ?? [];
-        const prefixOf = (id: string): string | null =>
-          prefixes.find((pre) => id.startsWith(pre)) ?? null;
         crossSourcePairsData = pairsData.filter((p) => {
-          const sp = prefixOf(p.sourceId);
-          const tp = prefixOf(p.targetId);
-          if (sp !== null && sp === tp) {
-            sameSourcePairs.push(`${p.sourceId} ↔ ${p.targetId}`);
+          if (isSelfPair(p, prefixes)) {
+            sameSourcePairs.push(`${p.sourceId} <-> ${p.targetId}`);
             return false;
           }
           return true;
         });
       }
 
-      // ── Duplicate detection ───────────────────────────────────────────────
-      // Fetch all existing source_id + target_id combinations for this campaign
+      // Shape-aware duplicate detection across existing rows and within the same upload batch
       const existingPairsRaw = await storage.getPairIdentifiers(campaignId);
-      const existingSet = new Set(
-        existingPairsRaw.map((p) => `${p.sourceId}::${p.targetId}`)
-      );
+      const existingSet = new Set(existingPairsRaw.map((p) => pairDedupKey(p)));
 
       const duplicates: string[] = [];
       const uniquePairsData = crossSourcePairsData.filter((p) => {
-        const key = `${p.sourceId}::${p.targetId}`;
+        const key = pairDedupKey(p);
         if (existingSet.has(key)) {
           duplicates.push(key);
           return false;
         }
+        existingSet.add(key);
         return true;
       });
 
@@ -481,7 +544,7 @@ export async function registerRoutes(
         if (duplicates.length > 0) reasons.push(`${duplicates.length} duplicate(s)`);
         if (sameSourcePairs.length > 0) reasons.push(`${sameSourcePairs.length} same-source pair(s)`);
         return res.status(409).json({
-          message: `No new pairs were imported. Skipped: ${reasons.join(", ")}.`,
+          message: `No new items were imported. Skipped: ${reasons.join(", ")}.`,
           duplicateCount: duplicates.length,
           sameSourceCount: sameSourcePairs.length,
           importedCount: 0,
@@ -496,7 +559,8 @@ export async function registerRoutes(
 
       res.json({
         count,
-        message: `Successfully imported ${count} pair(s)${skippedMessages.length > 0 ? `. Skipped: ${skippedMessages.join(", ")}.` : "."}`,
+        format: detectedFormat,
+        message: `Successfully imported ${count} item(s)${skippedMessages.length > 0 ? `. Skipped: ${skippedMessages.join(", ")}.` : "."}`,
         importedCount: count,
         duplicateCount: duplicates.length,
         sameSourceCount: sameSourcePairs.length,
@@ -509,29 +573,58 @@ export async function registerRoutes(
     }
   });
 
-  // Get next pair for review
+  // Get next pair for review (enforces server-side AI blinding & warmup calibration)
   app.get("/api/campaigns/:id/next-pair", requireAuth, requireCampaignAccess("param"), async (req, res) => {
     try {
       const campaignId = req.params.id;
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
 
-      // Archived/completed campaigns are not open for voting (clean-slate
-      // isolation). storage.getNextPairForUser also guards, but return an
-      // explicit signal rather than a silent empty queue.
       const campaign = await storage.getCampaign(campaignId);
       if (!campaign) return res.status(404).json({ message: "Campaign not found" });
       if (campaign.status === "archived" || campaign.status === "completed") {
         return res.status(403).json({ message: "Campaign is not open for voting" });
       }
 
-      const pair = await storage.getNextPairForUser(campaignId, userId);
+      const config = await storage.getCampaignConfig(campaignId);
+      const pair = await storage.getNextPairForUser(campaignId, userId, config);
       const progress = await storage.getCampaignProgress(campaignId);
+      const warmupTotal = await storage.getCampaignWarmupTotal(campaignId);
+      const warmupCompleted = await storage.getUserWarmupCount(campaignId, userId);
+      const targetWarmup = config.calibration.enabled
+        ? Math.min(config.calibration.warmupCount, warmupTotal)
+        : 0;
+      const warmupRemaining = Math.max(0, targetWarmup - warmupCompleted);
+
+      if (!pair) {
+        return res.json({
+          pair: null,
+          progress,
+          aiRevealed: false,
+          initialVote: null,
+          isWarmup: false,
+          warmupRemaining,
+          sessionStats: { reviewCount: 0, streak: 0 },
+        });
+      }
+
+      const reveal = await storage.getVoteReveal(pair.id, userId);
+      const aiVisibility = config.blinding.aiVisibility;
+      const aiRevealed =
+        aiVisibility === "always_show"
+          ? true
+          : aiVisibility === "blind_ai"
+            ? false
+            : !!reveal;
 
       res.json({
-        pair,
+        pair: stripAiFieldsForClient(pair, config, userId, !!reveal),
         progress,
+        aiRevealed,
+        initialVote: reveal?.initialVote ?? null,
+        isWarmup: pair.isWarmup,
+        warmupRemaining,
         sessionStats: {
-          reviewCount: 0, // Client tracks this
+          reviewCount: 0,
           streak: 0,
         },
       });
@@ -541,8 +634,47 @@ export async function registerRoutes(
     }
   });
 
-  // Get campaign results with pagination and filters (admin only)
-  app.get("/api/campaigns/:id/results", requireAdmin, async (req, res) => {
+  // Stage-1 cognitive-forcing reveal commit: persists initialVote before returning AI fields
+  app.post("/api/pairs/:id/reveal", requireAuth, requireCampaignAccess("pairParam"), async (req, res) => {
+    try {
+      const pairId = req.params.id;
+      const userId = getRequestAuth(req).userId!;
+      const initialVote = req.body?.initialVote;
+
+      if (
+        !initialVote ||
+        typeof initialVote !== "object" ||
+        Array.isArray(initialVote) ||
+        Object.keys(initialVote).length === 0
+      ) {
+        return res.status(400).json({
+          message: "initialVote object is required before revealing AI evidence.",
+        });
+      }
+
+      const pair = await storage.getPair(pairId);
+      if (!pair) return res.status(404).json({ message: "Pair not found" });
+      const config = await storage.getCampaignConfig(pair.campaignId);
+
+      const reveal = await storage.upsertVoteReveal(
+        pairId,
+        userId,
+        initialVote as Record<string, unknown>,
+      );
+
+      return res.json({
+        pair: stripAiFieldsForClient(pair, config, userId, true),
+        aiRevealed: true,
+        initialVote: reveal.initialVote,
+      });
+    } catch (error) {
+      console.error("Error recording reveal:", error);
+      res.status(500).json({ message: "Failed to reveal AI evidence" });
+    }
+  });
+
+  // Get campaign results with pagination and filters (campaign owner or global admin)
+  app.get("/api/campaigns/:id/results", requireAuth, requireCampaignOwner("param"), async (req, res) => {
     try {
       const campaignId = req.params.id;
       const page = parseInt(req.query.page as string) || 1;
@@ -568,8 +700,8 @@ export async function registerRoutes(
     }
   });
 
-  // Get pair details with all votes (admin only)
-  app.get("/api/pairs/:id/details", requireAdmin, async (req, res) => {
+  // Get pair details with all votes (campaign owner or global admin)
+  app.get("/api/pairs/:id/details", requireAuth, requireCampaignOwner("pairParam"), async (req, res) => {
     try {
       const pairId = req.params.id;
       const details = await storage.getPairDetails(pairId);
@@ -585,19 +717,16 @@ export async function registerRoutes(
     }
   });
 
-  // Export campaign results (admin only)
-  app.get("/api/campaigns/:id/export", requireAdmin, async (req, res) => {
+  // Export campaign results (csv|tsv|json|sssom|html|md; campaign owner or global admin)
+  app.get("/api/campaigns/:id/export", requireAuth, requireCampaignOwner("param"), async (req, res) => {
     try {
       const campaignId = req.params.id;
       const campaign = await storage.getCampaign(campaignId);
-      
+
       if (!campaign) {
         return res.status(404).json({ message: "Campaign not found" });
       }
 
-      // Format is an allowlisted query param; default csv. All formats export
-      // the WHOLE campaign (on-screen filters are not applied to exports) and
-      // share one serializer so field coverage can't drift across formats.
       const format = req.query.format ?? "csv";
       if (!isExportFormat(format)) {
         return res
@@ -607,9 +736,19 @@ export async function registerRoutes(
 
       const exportData = await storage.getCampaignExportData(campaignId);
       const rows = buildExportRows(exportData);
+      const config = format === "sssom" ? await storage.getCampaignConfig(campaignId) : undefined;
+      const report =
+        format === "html" || format === "md"
+          ? (await storage.getCampaignVerificationReport(campaignId)) ?? undefined
+          : undefined;
+
       const body = serializeExport(rows, format, {
+        campaignId,
         campaignName: campaign.name,
         exportedAt: new Date().toISOString(),
+        config,
+        rawItems: exportData,
+        report,
       });
 
       res.setHeader("Content-Type", exportContentType(format));
@@ -626,15 +765,10 @@ export async function registerRoutes(
 
   // ==================== PAIR/VOTE ROUTES ====================
 
-  // Shared vote-cast handler. POST = first vote, PATCH = edit/correction; both
-  // create-or-supersede atomically (storage.castVote). No more 409-on-duplicate —
-  // a repeat vote supersedes the prior one. Reaching this with an existing vote
-  // only happens via the vote-history "edit" action (the review queue never
-  // re-serves a decided pair); supersession is therefore audit-only.
   async function castVoteHandler(req: Request, res: Response) {
     try {
       const pairId = req.params.id;
-      const userId = getAuth(req).userId!; // server-authoritative — never trust the body
+      const userId = getRequestAuth(req).userId!;
 
       const pair = await storage.getPair(pairId);
       if (!pair) return res.status(404).json({ message: "Pair not found" });
@@ -645,23 +779,34 @@ export async function registerRoutes(
         return res.status(403).json({ message: "Campaign is not open for voting" });
       }
 
-      // Scoring mode is campaign-level — derive from config, don't trust req.body.
       const config = await storage.getCampaignConfig(pair.campaignId);
       const mode = config.scoring.mode;
 
-      // Reject votes whose shape mismatches the campaign's scoring mode.
-      if (mode === "binary" && (req.body.scoreBinary == null || req.body.scoreNumeric != null)) {
-        return res.status(400).json({ message: "This campaign uses binary scoring; provide scoreBinary only." });
-      }
-      if (mode === "numeric" && (req.body.scoreNumeric == null || req.body.scoreBinary != null)) {
-        return res.status(400).json({ message: "This campaign uses numeric scoring; provide scoreNumeric only." });
-      }
-      if (mode === "partition") {
+      if (mode === "binary") {
+        if (
+          !["match", "no_match", "unsure"].includes(req.body.scoreBinary) ||
+          req.body.scoreNumeric != null
+        ) {
+          return res.status(400).json({ message: "This campaign uses binary scoring; provide valid scoreBinary only." });
+        }
+      } else if (mode === "numeric") {
+        const val = req.body.scoreNumeric;
+        const { min, max } = config.scoring.numeric;
+        if (
+          typeof val !== "number" ||
+          !Number.isInteger(val) ||
+          val < min ||
+          val > max ||
+          req.body.scoreBinary != null
+        ) {
+          return res.status(400).json({
+            message: `This campaign uses numeric scoring; provide an integer scoreNumeric between ${min} and ${max}.`,
+          });
+        }
+      } else if (mode === "partition") {
         if (req.body.scoreBinary != null || req.body.scoreNumeric != null) {
           return res.status(400).json({ message: "This campaign uses partition scoring; provide scorePartition only." });
         }
-        // The grouping must be a true partition of THIS pair's members — consensus classifies the
-        // vote by group count alone and the export emits the ids verbatim.
         const problem = validatePartitionGroups(
           req.body.scorePartition?.groups,
           parseMembers(pair.sourceMetadata).map((m) => m.id),
@@ -670,13 +815,10 @@ export async function registerRoutes(
         if (problem) {
           return res.status(400).json({ message: `Invalid scorePartition.groups: ${problem}.` });
         }
-      }
-      if (mode === "exclusion") {
+      } else if (mode === "exclusion") {
         if (req.body.scoreBinary != null || req.body.scoreNumeric != null) {
           return res.status(400).json({ message: "This campaign uses exclusion scoring; provide scoreExclusion only." });
         }
-        // Flagged ids must be unique members of THIS pair (the array may be empty: nothing
-        // flagged = coherent) — they are stored verbatim and surface in history and exports.
         const problem = validateExcludedMembers(
           req.body.scoreExclusion?.excluded,
           parseMembers(pair.sourceMetadata).map((m) => m.id),
@@ -684,6 +826,76 @@ export async function registerRoutes(
         if (problem) {
           return res.status(400).json({ message: `Invalid scoreExclusion.excluded: ${problem}.` });
         }
+      } else if (mode === "candidate_selection") {
+        const cand = req.body.scoreCandidate;
+        if (
+          !cand ||
+          typeof cand !== "object" ||
+          !(CANDIDATE_DISPOSITION_VALUES as readonly string[]).includes(cand.disposition)
+        ) {
+          return res.status(400).json({ message: "Valid scoreCandidate payload is required." });
+        }
+        if (cand.disposition === "selected") {
+          if (typeof cand.selectedId !== "string" || cand.selectedId.trim() === "") {
+            return res.status(400).json({ message: "selectedId is required when disposition is selected." });
+          }
+          if (Array.isArray(pair.candidates) && pair.candidates.length > 0) {
+            const validIds = new Set(pair.candidates.map((c) => c.id));
+            if (!validIds.has(cand.selectedId)) {
+              return res.status(400).json({ message: `Unknown candidate selectedId "${cand.selectedId}".` });
+            }
+          }
+        }
+      } else if (mode === "sssom_relation") {
+        if (!(SSSOM_VOTE_VALUES as readonly string[]).includes(req.body.scoreSssom)) {
+          return res.status(400).json({ message: "Valid scoreSssom predicate is required." });
+        }
+      } else if (mode === "certificate_review") {
+        const cert = req.body.scoreCertificate;
+        if (
+          !cert ||
+          typeof cert !== "object" ||
+          !(CERTIFICATE_VERDICT_VALUES as readonly string[]).includes(cert.verdict)
+        ) {
+          return res.status(400).json({ message: "Valid scoreCertificate payload is required." });
+        }
+      }
+
+      const reasonCodesResult = z
+        .array(z.string().min(1).max(64))
+        .max(20)
+        .nullish()
+        .safeParse(req.body.reasonCodes);
+      if (!reasonCodesResult.success) {
+        return res.status(400).json({ message: "Invalid reasonCodes array." });
+      }
+      const reasonCodes = reasonCodesResult.data ?? null;
+
+      if (
+        config.reasonTaxonomy.enabled &&
+        config.reasonTaxonomy.requireReasonOnReject &&
+        !pair.isWarmup &&
+        isRejectionVote(mode, req.body, config) &&
+        (!reasonCodes || reasonCodes.length === 0)
+      ) {
+        return res.status(400).json({
+          message: "Reason code(s) are required when rejecting or overriding this item.",
+        });
+      }
+
+      let revealRecord: { initialVote: Record<string, unknown>; revealedAt: Date } | null = null;
+      if (
+        req.method === "POST" &&
+        config.blinding.aiVisibility === "human_first_reveal" &&
+        !pair.isWarmup
+      ) {
+        const rev = await storage.getVoteReveal(pairId, userId);
+        if (!rev) {
+          return res.status(409).json({
+            message: "Stage 1 judgment must be revealed before submitting the final vote.",
+          });
+        }
+        revealRecord = { initialVote: rev.initialVote, revealedAt: rev.revealedAt };
       }
 
       const voteData = insertVoteSchema.parse({
@@ -693,6 +905,13 @@ export async function registerRoutes(
         scoreNumeric: mode === "numeric" ? req.body.scoreNumeric : null,
         scorePartition: mode === "partition" ? { groups: req.body.scorePartition.groups } : null,
         scoreExclusion: mode === "exclusion" ? { excluded: req.body.scoreExclusion.excluded } : null,
+        scoreCandidate: mode === "candidate_selection" ? req.body.scoreCandidate : null,
+        scoreSssom: mode === "sssom_relation" ? req.body.scoreSssom : null,
+        scoreCertificate: mode === "certificate_review" ? req.body.scoreCertificate : null,
+        reasonCodes,
+        initialVote: revealRecord?.initialVote ?? null,
+        revealedAiAt: revealRecord?.revealedAt ?? null,
+        isWarmup: pair.isWarmup,
         scoringMode: mode,
         expertSelectedCode: req.body.expertSelectedCode ?? null,
         reviewerNotes: req.body.reviewerNotes ?? null,
@@ -701,7 +920,27 @@ export async function registerRoutes(
       const { vote, evidenceStatus } = await storage.castVote(pairId, userId, voteData, config);
       await storage.updateUserLastActive(userId);
 
-      res.status(201).json({ ...vote, evidenceStatus });
+      const warmupFeedback =
+        pair.isWarmup && pair.sentinelExpected
+          ? {
+              expected: pair.sentinelExpected.expectedValue,
+              isCorrect: evaluateExpectedVote(
+                mode,
+                voteData,
+                pair.sentinelExpected.expectedValue,
+                pair.sentinelExpected.tolerance,
+              ),
+              explanation: pair.warmupExplanation ?? null,
+            }
+          : pair.isWarmup
+            ? {
+                expected: null,
+                isCorrect: true,
+                explanation: pair.warmupExplanation ?? null,
+              }
+            : undefined;
+
+      res.status(201).json({ ...vote, evidenceStatus, ...(warmupFeedback ? { warmupFeedback } : {}) });
     } catch (error) {
       console.error("Error casting vote:", error);
       if (error instanceof z.ZodError) {
@@ -718,7 +957,7 @@ export async function registerRoutes(
   app.post("/api/pairs/:id/skip", requireAuth, requireCampaignAccess("pairParam"), async (req, res) => {
     try {
       const pairId = req.params.id;
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
 
       // Handler-level backstop: skipPair is a bare onConflictDoNothing insert with
       // no existence check of its own, so re-resolve the pair→campaign here as
@@ -741,7 +980,7 @@ export async function registerRoutes(
   app.post("/api/campaigns/:id/join", requireAuth, async (req, res) => {
     try {
       const campaignId = req.params.id;
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
       const campaign = await storage.getCampaign(campaignId);
       if (!campaign) return res.status(404).json({ message: "Campaign not found" });
       // Only active campaigns are joinable — draft/completed/archived joins would
@@ -830,9 +1069,11 @@ export async function registerRoutes(
       // Update Clerk publicMetadata (authoritative source for role).
       // updateUserMetadata MERGES; updateUser({publicMetadata}) would replace
       // the whole object and drop any other keys.
-      await clerkClient.users.updateUserMetadata(req.params.id, {
-        publicMetadata: { role },
-      });
+      if (!isLocalTestAuthEnabled()) {
+        await clerkClient.users.updateUserMetadata(req.params.id, {
+          publicMetadata: { role },
+        });
+      }
       // Update local DB (cache/audit)
       await storage.updateUserRole(req.params.id, role);
       res.json({ success: true });
@@ -845,7 +1086,7 @@ export async function registerRoutes(
   // Get current user stats
   app.get("/api/users/me/stats", requireAuth, async (req, res) => {
     try {
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
       const stats = await storage.getUserStats(userId);
       res.json(stats);
     } catch (error) {
@@ -859,7 +1100,7 @@ export async function registerRoutes(
   // GET /api/campaigns/:id (which would match :id="mine").
   app.get("/api/users/me/campaigns", requireAuth, async (req, res) => {
     try {
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
       const ids = await storage.getJoinedCampaignIds(userId);
       res.json(ids);
     } catch (error) {
@@ -871,7 +1112,7 @@ export async function registerRoutes(
   // Get current user's vote history
   app.get("/api/users/me/votes", requireAuth, async (req, res) => {
     try {
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
       const userVotes = await storage.getUserVotes(userId);
       res.json(userVotes);
     } catch (error) {
@@ -938,7 +1179,7 @@ export async function registerRoutes(
         name,
         description: description || null,
         columnMappings,
-        createdBy: getAuth(req).userId!,
+        createdBy: getRequestAuth(req).userId!,
       });
       res.status(201).json(template);
     } catch (error) {
@@ -986,7 +1227,7 @@ export async function registerRoutes(
       // cannot leak other campaigns' totals (admins: unfiltered).
       const visibleIds = isAdminReq(req)
         ? undefined
-        : await storage.getVisibleCampaignIds(getAuth(req).userId!);
+        : await storage.getVisibleCampaignIds(getRequestAuth(req).userId!);
       const summary = await storage.getCampaignAnalyticsSummary(visibleIds);
       res.json(summary);
     } catch (error) {
@@ -1051,7 +1292,7 @@ export async function registerRoutes(
     try {
       const campaignId = req.query.campaignId as string | undefined;
       const admin = isAdminReq(req);
-      const userId = getAuth(req).userId!;
+      const userId = getRequestAuth(req).userId!;
 
       if (campaignId) {
         if (!admin) {
@@ -1113,6 +1354,159 @@ export async function registerRoutes(
     } catch (error: any) {
       console.error("Query error:", error);
       res.status(400).json({ message: error.message || "Query execution failed" });
+    }
+  });
+
+  // ==================== STATISTICAL VERIFICATION & REPORTING ====================
+
+  app.get("/api/campaigns/:id/stats", requireAuth, requireCampaignOwner("param"), async (req, res) => {
+    try {
+      const bundle = await storage.getCampaignStatsBundle(req.params.id);
+      if (!bundle) return res.status(404).json({ message: "Campaign not found" });
+      res.json(bundle);
+    } catch (error) {
+      console.error("Error computing campaign stats bundle:", error);
+      res.status(500).json({ message: "Failed to compute campaign statistics" });
+    }
+  });
+
+  app.get("/api/campaigns/:id/report", requireAuth, requireCampaignOwner("param"), async (req, res) => {
+    try {
+      const report = await storage.getCampaignVerificationReport(req.params.id);
+      if (!report) return res.status(404).json({ message: "Campaign not found" });
+      res.json(report);
+    } catch (error) {
+      console.error("Error building verification report:", error);
+      res.status(500).json({ message: "Failed to build verification report" });
+    }
+  });
+
+  app.post("/api/stats/sample-size", requireAuth, async (req, res) => {
+    try {
+      const {
+        targetRaters,
+        expectedAgreement,
+        expectedPrevalence,
+        desiredCiWidth,
+      } = req.body ?? {};
+      const result = computeSampleSize({
+        targetRaters: Number(targetRaters),
+        expectedAgreement: Number(expectedAgreement),
+        expectedPrevalence: Number(expectedPrevalence),
+        desiredCiWidth: Number(desiredCiWidth),
+      });
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || "Invalid sample size parameters" });
+    }
+  });
+
+  // ==================== ADJUDICATION & PAIR DEPRECATION ====================
+
+  app.get("/api/campaigns/:id/adjudications", requireAuth, requireCampaignOwner("param"), async (req, res) => {
+    try {
+      const queue = await storage.getCampaignAdjudications(req.params.id);
+      if (!queue) return res.status(404).json({ message: "Campaign not found" });
+      res.json(queue);
+    } catch (error) {
+      console.error("Error fetching adjudication queue:", error);
+      res.status(500).json({ message: "Failed to fetch adjudication queue" });
+    }
+  });
+
+  app.post("/api/campaigns/:id/adjudicate/:pairId", requireAuth, requireCampaignOwner("param"), async (req, res) => {
+    try {
+      const { decision, resolvedPayload, reason, replacedByPairId } = req.body ?? {};
+      if (!(ADJUDICATION_STATUS_VALUES as readonly string[]).includes(decision)) {
+        return res.status(400).json({
+          message: `Invalid decision. Allowed: ${ADJUDICATION_STATUS_VALUES.join(", ")}.`,
+        });
+      }
+      if (typeof reason !== "string" || reason.trim() === "") {
+        return res.status(400).json({ message: "An adjudication reason is required." });
+      }
+      const userId = getRequestAuth(req).userId!;
+      const updated = await storage.adjudicatePair(req.params.id, req.params.pairId, {
+        decision,
+        resolvedPayload: resolvedPayload ?? null,
+        reason: reason.trim(),
+        userId,
+        replacedByPairId: typeof replacedByPairId === "string" && replacedByPairId.trim() !== ""
+          ? replacedByPairId.trim()
+          : null,
+      });
+      if (!updated) return res.status(404).json({ message: "Pair not found in campaign" });
+      res.json(updated);
+    } catch (error: any) {
+      if (error?.message === "Replacement pair not found in campaign") {
+        return res.status(400).json({ message: error.message });
+      }
+      console.error("Error adjudicating pair:", error);
+      res.status(500).json({ message: "Failed to adjudicate pair" });
+    }
+  });
+
+  app.post("/api/campaigns/:id/deprecate/:pairId", requireAuth, requireCampaignOwner("param"), async (req, res) => {
+    try {
+      const { reason, replacedByPairId } = req.body ?? {};
+      if (typeof reason !== "string" || reason.trim() === "") {
+        return res.status(400).json({ message: "A deprecation reason is required." });
+      }
+      const userId = getRequestAuth(req).userId!;
+      const updated = await storage.deprecatePair(req.params.id, req.params.pairId, {
+        reason: reason.trim(),
+        userId,
+        replacedByPairId: typeof replacedByPairId === "string" && replacedByPairId.trim() !== ""
+          ? replacedByPairId.trim()
+          : null,
+      });
+      if (!updated) return res.status(404).json({ message: "Pair not found in campaign" });
+      res.json(updated);
+    } catch (error: any) {
+      if (error?.message === "Replacement pair not found in campaign") {
+        return res.status(400).json({ message: error.message });
+      }
+      console.error("Error deprecating pair:", error);
+      res.status(500).json({ message: "Failed to deprecate pair" });
+    }
+  });
+
+  // ==================== CAMPAIGN TEMPLATES (#6) ====================
+
+  app.get("/api/campaign-templates", requireAdmin, async (_req, res) => {
+    try {
+      const templates = await storage.ensureDefaultCampaignTemplates();
+      res.json(templates);
+    } catch (error) {
+      console.error("Error fetching campaign templates:", error);
+      res.status(500).json({ message: "Failed to fetch campaign templates" });
+    }
+  });
+
+  app.post("/api/campaign-templates", requireAdmin, async (req, res) => {
+    try {
+      const parsed = insertCampaignTemplateSchema.safeParse({
+        ...req.body,
+        createdBy: getRequestAuth(req).userId!,
+      });
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Invalid campaign template", errors: parsed.error.errors });
+      }
+      const created = await storage.createCampaignTemplate(parsed.data);
+      res.status(201).json(created);
+    } catch (error) {
+      console.error("Error creating campaign template:", error);
+      res.status(500).json({ message: "Failed to create campaign template" });
+    }
+  });
+
+  app.delete("/api/campaign-templates/:id", requireAdmin, async (req, res) => {
+    try {
+      await storage.deleteCampaignTemplate(req.params.id);
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting campaign template:", error);
+      res.status(500).json({ message: "Failed to delete campaign template" });
     }
   });
 

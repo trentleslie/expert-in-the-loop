@@ -4,6 +4,14 @@ import { Slider } from "@/components/ui/slider";
 import { ThumbsUp, ThumbsDown, HelpCircle, Loader2 } from "lucide-react";
 import type { CampaignConfig } from "@shared/campaignConfig";
 import type { PairMember } from "@shared/members";
+import {
+  SSSOM_VOTE_VALUES,
+  CERTIFICATE_VERDICT_VALUES,
+  type CandidateOption,
+  type CandidateVotePayload,
+  type CertificateVotePayload,
+  type SssomVoteValue,
+} from "@shared/schema";
 
 /**
  * Config-driven scoring controls for the review UI.
@@ -44,6 +52,11 @@ type ScoringControlsProps = {
       exclusionMemberCount?: number;
       exclusionExcludedCount?: number;
       onExclusionSubmit?: () => void;
+      // BioMapper modes
+      candidates?: CandidateOption[] | null;
+      onCandidateSelect?: (payload: CandidateVotePayload) => void;
+      onSssomSelect?: (value: SssomVoteValue) => void;
+      onCertificateSelect?: (payload: CertificateVotePayload) => void;
     }
 );
 
@@ -350,6 +363,113 @@ function ExclusionControls({
   );
 }
 
+function CandidateSelectionControls({
+  candidates,
+  onSelect,
+  isSubmitting,
+}: {
+  candidates: CandidateOption[];
+  onSelect?: (payload: CandidateVotePayload) => void;
+  isSubmitting?: boolean;
+}) {
+  return (
+    <div className="space-y-3" data-testid="controls-candidate-selection">
+      {candidates.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {candidates.map((cand) => (
+            <Button
+              key={cand.id}
+              type="button"
+              variant="outline"
+              className="h-auto py-2 px-3 justify-between text-left"
+              onClick={() => onSelect?.({ selectedId: cand.id, disposition: "selected" })}
+              disabled={isSubmitting || !onSelect}
+              data-testid={`button-candidate-${cand.id}`}
+            >
+              <span className="truncate font-medium">{cand.label || cand.id}</span>
+              <span className="ml-2 font-mono text-xs text-muted-foreground shrink-0">
+                {cand.id}
+              </span>
+            </Button>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {(["none_match", "mixture", "unmappable", "unsure"] as const).map((disp) => (
+          <Button
+            key={disp}
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onSelect?.({ selectedId: null, disposition: disp })}
+            disabled={isSubmitting || !onSelect}
+            data-testid={`button-disposition-${disp}`}
+          >
+            {disp.replace("_", " ")}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SssomRelationControls({
+  exactOnly,
+  onSelect,
+  isSubmitting,
+}: {
+  exactOnly: boolean;
+  onSelect?: (value: SssomVoteValue) => void;
+  isSubmitting?: boolean;
+}) {
+  const options: readonly SssomVoteValue[] = exactOnly
+    ? ["exactMatch", "no_match", "unsure"]
+    : SSSOM_VOTE_VALUES;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2" data-testid="controls-sssom-relation">
+      {options.map((rel) => (
+        <Button
+          key={rel}
+          type="button"
+          variant={rel === "exactMatch" ? "default" : "outline"}
+          className="h-10 px-4"
+          onClick={() => onSelect?.(rel)}
+          disabled={isSubmitting || !onSelect}
+          data-testid={`button-sssom-${rel}`}
+        >
+          {rel}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+function CertificateReviewControls({
+  onSelect,
+  isSubmitting,
+}: {
+  onSelect?: (payload: CertificateVotePayload) => void;
+  isSubmitting?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2" data-testid="controls-certificate-review">
+      {CERTIFICATE_VERDICT_VALUES.map((verdict) => (
+        <Button
+          key={verdict}
+          type="button"
+          variant={verdict === "confirmed" ? "default" : "outline"}
+          className="h-10 px-4"
+          onClick={() => onSelect?.({ verdict })}
+          disabled={isSubmitting || !onSelect}
+          data-testid={`button-certificate-${verdict}`}
+        >
+          {verdict.replace("_", " ")}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringControlsProps) {
   switch (scoring.mode) {
     case "binary":
@@ -386,6 +506,29 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           memberCount={handlers.exclusionMemberCount ?? 0}
           excludedCount={handlers.exclusionExcludedCount ?? 0}
           onSubmit={handlers.onExclusionSubmit ?? (() => {})}
+          isSubmitting={isSubmitting}
+        />
+      );
+    case "candidate_selection":
+      return (
+        <CandidateSelectionControls
+          candidates={handlers.candidates ?? []}
+          onSelect={handlers.onCandidateSelect}
+          isSubmitting={isSubmitting}
+        />
+      );
+    case "sssom_relation":
+      return (
+        <SssomRelationControls
+          exactOnly={scoring.sssom.exactOnly}
+          onSelect={handlers.onSssomSelect}
+          isSubmitting={isSubmitting}
+        />
+      );
+    case "certificate_review":
+      return (
+        <CertificateReviewControls
+          onSelect={handlers.onCertificateSelect}
           isSubmitting={isSubmitting}
         />
       );

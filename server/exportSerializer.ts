@@ -1,22 +1,17 @@
 import { stringify } from "csv-stringify/sync";
+import { DEFAULT_CAMPAIGN_CONFIG, type CampaignConfig } from "@shared/campaignConfig";
 import type { Pair, Vote } from "@shared/schema";
+import type { VerificationReportBundle } from "@shared/statsTypes";
+import { renderHtmlReport, renderMarkdownReport, serializeSssomTsv } from "./stats/reportBuilder";
 
 /**
  * Single source of truth for campaign export serialization.
  *
- * Every format (csv | tsv | json) is produced from the SAME canonical row set
- * (`buildExportRows`), so the formats can never drift apart in field coverage —
- * the bug that previously left JSON missing evidence_status/resolution_layer/
- * unsure_votes (the client used to hand-roll its own JSON shape).
- *
- * Scope: all formats export the WHOLE campaign (filters are on-screen only).
- * JSON keeps the historical envelope {campaign, exportedAt, total, pairs:[...]}.
- * HTML-encoding of values is the consumer's responsibility (export is data
- * interchange, not HTML) — values are emitted verbatim. CSV/TSV additionally
- * neutralize spreadsheet formula injection.
+ * Supports csv, tsv, json, sssom, html, and md formats while excluding
+ * warmup and sentinel items from stakeholder export rows.
  */
 
-export const EXPORT_FORMATS = ["csv", "tsv", "json"] as const;
+export const EXPORT_FORMATS = ["csv", "tsv", "json", "sssom", "html", "md"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 
 export function isExportFormat(value: unknown): value is ExportFormat {
@@ -34,6 +29,7 @@ export type ExportItem = {
 /** The canonical, format-agnostic row. Field order is the CSV/TSV column order. */
 export type ExportRow = {
   pair_id: string;
+  item_shape: string;
   source_text: string;
   source_dataset: string;
   source_id: string;
@@ -41,6 +37,7 @@ export type ExportRow = {
   target_dataset: string;
   target_id: string;
   evidence_status: string;
+  adjudication_status: string;
   resolution_layer: string;
   llm_confidence: number | null;
   llm_model: string | null;
@@ -49,99 +46,107 @@ export type ExportRow = {
   positive_votes: number;
   negative_votes: number;
   unsure_votes: number;
-  // Partition / exclusion campaigns: votes judging the pair ONE concept (coherent: a single
-  // group, or nothing flagged) vs an over-merge (more than one group, or >=1 member flagged);
-  // 0 for binary/numeric. `partition_groupings` carries each reviewer's grouping and
-  // `excluded_members` each reviewer's flagged member ids (JSON), "" otherwise.
   coherent_votes: number;
   over_merge_votes: number;
   partition_groupings: string;
   excluded_members: string;
-  // Binary agreement rate; "" (N/A) for numeric campaigns.
+  reason_codes: string;
   positive_rate: string;
-  // Mean of numeric scores; "" for binary campaigns.
   mean_score: string;
   expert_selections: string;
   reviewer_notes: string;
 };
 
 export function buildExportRows(exportData: ExportItem[]): ExportRow[] {
-  return exportData.map((item) => {
-    const positive = item.votes.filter((v) => v.scoreBinary === "match").length;
-    const negative = item.votes.filter((v) => v.scoreBinary === "no_match").length;
-    const unsure = item.votes.filter((v) => v.scoreBinary === "unsure").length;
-    const binaryTotal = positive + negative + unsure;
-    const numericScores = item.votes
-      .map((v) => v.scoreNumeric)
-      .filter((s): s is number => s != null);
-    // A vote belongs to exactly one mode, so the partition and exclusion tallies never overlap.
-    const coherent = item.votes.filter(
-      (v) =>
-        (v.scorePartition?.groups?.length ?? 0) === 1 ||
-        (v.scoreExclusion != null && v.scoreExclusion.excluded.length === 0),
-    ).length;
-    const overMerge = item.votes.filter(
-      (v) =>
-        (v.scorePartition?.groups?.length ?? 0) > 1 ||
-        (v.scoreExclusion != null && v.scoreExclusion.excluded.length > 0),
-    ).length;
+  return exportData
+    .filter((item) => !item.pair.isWarmup && !item.pair.isSentinel)
+    .map((item) => {
+      const positive = item.votes.filter((v) => v.scoreBinary === "match").length;
+      const negative = item.votes.filter((v) => v.scoreBinary === "no_match").length;
+      const unsure = item.votes.filter((v) => v.scoreBinary === "unsure").length;
+      const binaryTotal = positive + negative + unsure;
+      const numericScores = item.votes
+        .map((v) => v.scoreNumeric)
+        .filter((s): s is number => s != null);
+      const coherent = item.votes.filter(
+        (v) =>
+          (v.scorePartition?.groups?.length ?? 0) === 1 ||
+          (v.scoreExclusion != null && v.scoreExclusion.excluded.length === 0) ||
+          v.scoreCertificate?.verdict === "confirmed" ||
+          v.scoreCertificate?.verdict === "correct_refusal",
+      ).length;
+      const overMerge = item.votes.filter(
+        (v) =>
+          (v.scorePartition?.groups?.length ?? 0) > 1 ||
+          (v.scoreExclusion != null && v.scoreExclusion.excluded.length > 0) ||
+          v.scoreCertificate?.verdict === "wrong_node" ||
+          v.scoreCertificate?.verdict === "missing_evidence",
+      ).length;
 
-    return {
-      pair_id: item.pair.id,
-      source_text: item.pair.sourceText,
-      source_dataset: item.pair.sourceDataset,
-      source_id: item.pair.sourceId,
-      target_text: item.pair.targetText,
-      target_dataset: item.pair.targetDataset,
-      target_id: item.pair.targetId,
-      // Stored, engine-computed status + provenance — every format carries these.
-      evidence_status: item.pair.evidenceStatus,
-      resolution_layer: item.pair.resolutionLayer,
-      llm_confidence: item.pair.llmConfidence,
-      llm_model: item.pair.llmModel,
-      active_vote_count: item.votes.length,
-      total_vote_count: item.totalVoteCount,
-      positive_votes: positive,
-      negative_votes: negative,
-      unsure_votes: unsure,
-      coherent_votes: coherent,
-      over_merge_votes: overMerge,
-      partition_groupings: item.votes
-        .filter((v) => v.scorePartition?.groups?.length)
-        .map((v) => JSON.stringify(v.scorePartition!.groups))
-        .join(" | "),
-      excluded_members: item.votes
-        .filter((v) => v.scoreExclusion != null && v.scoreExclusion.excluded.length > 0)
-        .map((v) => JSON.stringify(v.scoreExclusion!.excluded))
-        .join(" | "),
-      // Computed from BINARY votes only — empty (N/A) for numeric campaigns,
-      // not a misleading "0.000". (For binary campaigns binaryTotal == vote
-      // count, so this matches the prior positiveRate exactly.)
-      positive_rate: binaryTotal > 0 ? (positive / binaryTotal).toFixed(3) : "",
-      // Numeric campaigns: the mean of scored values (binary fields stay 0).
-      mean_score: numericScores.length
-        ? (numericScores.reduce((a, b) => a + b, 0) / numericScores.length).toFixed(3)
-        : "",
-      expert_selections: item.votes
-        .filter((v) => v.expertSelectedCode)
-        .map((v) => v.expertSelectedCode)
-        .join("; "),
-      reviewer_notes: item.votes
-        .filter((v) => v.reviewerNotes)
-        .map((v) => v.reviewerNotes)
-        .join(" | "),
-    };
-  });
+      const reasonCodes = Array.from(
+        new Set(
+          item.votes.flatMap((v) => (Array.isArray(v.reasonCodes) ? v.reasonCodes : [])),
+        ),
+      ).join("; ");
+
+      return {
+        pair_id: item.pair.id,
+        item_shape: item.pair.itemShape ?? "pair",
+        source_text: item.pair.sourceText,
+        source_dataset: item.pair.sourceDataset,
+        source_id: item.pair.sourceId,
+        target_text: item.pair.targetText ?? "",
+        target_dataset: item.pair.targetDataset ?? "",
+        target_id: item.pair.targetId ?? "",
+        evidence_status: item.pair.evidenceStatus,
+        adjudication_status: item.pair.adjudicationStatus ?? "",
+        resolution_layer: item.pair.resolutionLayer,
+        llm_confidence: item.pair.llmConfidence,
+        llm_model: item.pair.llmModel,
+        active_vote_count: item.votes.length,
+        total_vote_count: item.totalVoteCount,
+        positive_votes: positive,
+        negative_votes: negative,
+        unsure_votes: unsure,
+        coherent_votes: coherent,
+        over_merge_votes: overMerge,
+        partition_groupings: item.votes
+          .filter((v) => v.scorePartition?.groups?.length)
+          .map((v) => JSON.stringify(v.scorePartition!.groups))
+          .join(" | "),
+        excluded_members: item.votes
+          .filter((v) => v.scoreExclusion != null && v.scoreExclusion.excluded.length > 0)
+          .map((v) => JSON.stringify(v.scoreExclusion!.excluded))
+          .join(" | "),
+        reason_codes: reasonCodes,
+        positive_rate: binaryTotal > 0 ? (positive / binaryTotal).toFixed(3) : "",
+        mean_score: numericScores.length
+          ? (numericScores.reduce((a, b) => a + b, 0) / numericScores.length).toFixed(3)
+          : "",
+        expert_selections: item.votes
+          .filter((v) => v.expertSelectedCode)
+          .map((v) => v.expertSelectedCode)
+          .join("; "),
+        reviewer_notes: item.votes
+          .filter((v) => v.reviewerNotes)
+          .map((v) => v.reviewerNotes)
+          .join(" | "),
+      };
+    });
 }
 
-// Neutralize CSV/spreadsheet formula injection: any string cell starting with
-// =, +, -, @, tab, or CR is prefixed with a single quote so BioMapper/RoP can't
-// execute it on open. csv-stringify additionally quotes any cell containing the
-// delimiter, a quote, or a newline — so embedded \n/\t can't break TSV rows.
+// Neutralize CSV/spreadsheet formula injection on string cells.
 const FORMULA_INJECTION = /^[=+\-@\t\r]/;
 const neutralize = (value: string): string => (FORMULA_INJECTION.test(value) ? `'${value}` : value);
 
-export type ExportMeta = { campaignName: string; exportedAt: string };
+export type ExportMeta = {
+  campaignId?: string;
+  campaignName: string;
+  exportedAt: string;
+  config?: CampaignConfig;
+  rawItems?: ExportItem[];
+  report?: VerificationReportBundle;
+};
 
 export function serializeExport(
   rows: ExportRow[],
@@ -149,12 +154,31 @@ export function serializeExport(
   meta: ExportMeta,
 ): string {
   if (format === "json") {
-    // Preserve the historical envelope; values emitted verbatim (no mutation).
     return JSON.stringify(
       { campaign: meta.campaignName, exportedAt: meta.exportedAt, total: rows.length, pairs: rows },
       null,
       2,
     );
+  }
+  if (format === "sssom") {
+    return serializeSssomTsv({
+      campaignId: meta.campaignId ?? "campaign",
+      campaignName: meta.campaignName,
+      config: meta.config ?? DEFAULT_CAMPAIGN_CONFIG,
+      items: meta.rawItems ?? [],
+    });
+  }
+  if (format === "html") {
+    if (!meta.report) {
+      throw new Error("VerificationReportBundle is required for html export");
+    }
+    return renderHtmlReport(meta.report);
+  }
+  if (format === "md") {
+    if (!meta.report) {
+      throw new Error("VerificationReportBundle is required for md export");
+    }
+    return renderMarkdownReport(meta.report);
   }
   return stringify(rows, {
     header: true,
@@ -168,7 +192,12 @@ export function exportContentType(format: ExportFormat): string {
     case "json":
       return "application/json";
     case "tsv":
+    case "sssom":
       return "text/tab-separated-values";
+    case "html":
+      return "text/html; charset=utf-8";
+    case "md":
+      return "text/markdown; charset=utf-8";
     default:
       return "text/csv";
   }
@@ -177,5 +206,6 @@ export function exportContentType(format: ExportFormat): string {
 /** Safe `Content-Disposition` filename segment from an arbitrary campaign name. */
 export function exportFilename(campaignName: string, format: ExportFormat): string {
   const safe = (campaignName || "campaign").replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "campaign";
-  return `${safe}_export.${format}`;
+  const ext = format === "sssom" ? "sssom.tsv" : format;
+  return `${safe}_export.${ext}`;
 }
