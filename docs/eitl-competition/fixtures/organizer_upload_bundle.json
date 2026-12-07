@@ -1,0 +1,91 @@
+{
+  "entities": [
+    {
+      "source_id": "SYN:ORG_001",
+      "name": "Synthetic Homocysteine Metabolite",
+      "dataset": "synth_organizer_bundle",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYN5001",
+      "chosen_kg_name": "L-homocysteine",
+      "confidence": 0.95,
+      "reasoning": "Direct curated match across synthetic HMDB and ChEBI identifiers.",
+      "candidates": [
+        { "id": "CHEBI:SYN5001", "label": "L-homocysteine", "dataset": "CHEBI", "score": 0.95, "isChosen": true },
+        { "id": "CHEBI:SYN5002", "label": "S-adenosyl-L-homocysteine", "dataset": "CHEBI", "score": 0.44 }
+      ],
+      "resolution_certificate": {
+        "status": "VERIFIED",
+        "tier": "A",
+        "chosen_id": "CHEBI:SYN5001"
+      }
+    },
+    {
+      "source_id": "SYN:ORG_002",
+      "name": "Synthetic Sphingomyelin SM d18:1/16:0",
+      "dataset": "synth_organizer_bundle",
+      "pair_type": "lipidomics",
+      "resolution_layer": "ai_assisted",
+      "chosen_kg_id": "LIPIDMAPS:SYN5010",
+      "chosen_kg_name": "SM(d18:1/16:0)",
+      "chosen_kg_id_lipid_hint": "LIPIDMAPS:SYN5010",
+      "confidence": 0.81,
+      "reasoning": "Matched by chain sum composition plus synthetic retention-time prior.",
+      "candidates": [
+        { "id": "LIPIDMAPS:SYN5010", "label": "SM(d18:1/16:0)", "dataset": "LIPIDMAPS", "score": 0.81, "isChosen": true },
+        { "id": "CHEBI:SYN5011", "label": "N-palmitoylsphingomyelin (broad)", "dataset": "CHEBI", "score": 0.67 }
+      ],
+      "resolution_certificate": {
+        "status": "NEEDS_EXPERT_CHECK",
+        "tier": "B"
+      }
+    },
+    {
+      "source_id": "SYN:ORG_003",
+      "name": "Synthetic Glucosylceramide vs Galactosylceramide Ambiguity",
+      "dataset": "synth_organizer_bundle",
+      "pair_type": "lipidomics",
+      "resolution_layer": "ai_assisted",
+      "chosen_kg_id": "LIPIDMAPS:SYN5020",
+      "chosen_kg_name": "HexCer(d18:1/24:1)",
+      "confidence": 0.58,
+      "reasoning": "Hexose headgroup epimer unresolved; requires expert SSSOM/certificate review.",
+      "candidates": [
+        { "id": "LIPIDMAPS:SYN5020", "label": "HexCer(d18:1/24:1)", "dataset": "LIPIDMAPS", "score": 0.58, "isChosen": true },
+        { "id": "CHEBI:SYN5021", "label": "beta-D-glucosylceramide", "dataset": "CHEBI", "score": 0.55 },
+        { "id": "CHEBI:SYN5022", "label": "beta-D-galactosylceramide", "dataset": "CHEBI", "score": 0.54 }
+      ],
+      "resolution_certificate": {
+        "status": "AMBIGUOUS",
+        "tier": "C"
+      }
+    },
+    {
+      "source_id": "SYN:ORG_004",
+      "name": "Unmapped Synthetic Peptide Fragment YQLEN",
+      "dataset": "synth_organizer_bundle",
+      "pair_type": "proteomics",
+      "resolution_layer": "unspecified",
+      "mapping_status": "UNMAPPED",
+      "reasoning": "Novel peptide fragment lacks an authoritative protein accession in synthetic reference index."
+    },
+    {
+      "source_id": "SYN:ORG_WARMUP",
+      "name": "Synthetic Citrate Calibration Item",
+      "dataset": "synth_organizer_bundle",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYN5099",
+      "chosen_kg_name": "citric acid",
+      "confidence": 0.99,
+      "reasoning": "Exact calibration baseline item.",
+      "is_warmup": true,
+      "warmup_explanation": "Citrate / citric acid is the conjugate base pair and maps directly to CHEBI:SYN5099.",
+      "resolution_certificate": {
+        "status": "VERIFIED",
+        "tier": "A",
+        "chosen_id": "CHEBI:SYN5099"
+      }
+    }
+  ]
+}

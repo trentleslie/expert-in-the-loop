@@ -11,7 +11,12 @@ import {
 } from "@/components/ui/collapsible";
 import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { ScoringControls } from "@/components/ScoringControls";
-import { campaignConfigSchema, defaultNumericThresholds, type CampaignConfig } from "@shared/campaignConfig";
+import {
+  campaignConfigSchema,
+  defaultNumericThresholds,
+  type CampaignConfig,
+  type ScoringMode,
+} from "@shared/campaignConfig";
 
 /**
  * Controlled editor for a campaign's CampaignConfig.
@@ -28,11 +33,13 @@ import { campaignConfigSchema, defaultNumericThresholds, type CampaignConfig } f
  * NO multi-criteria mode and NO templates here — both are deferred.
  */
 
-type ScoringMode = "binary" | "numeric" | "partition" | "exclusion";
 type BinaryScoring = Extract<CampaignConfig["scoring"], { mode: "binary" }>;
 type NumericScoring = Extract<CampaignConfig["scoring"], { mode: "numeric" }>;
 type PartitionScoring = Extract<CampaignConfig["scoring"], { mode: "partition" }>;
 type ExclusionScoring = Extract<CampaignConfig["scoring"], { mode: "exclusion" }>;
+type CandidateScoring = Extract<CampaignConfig["scoring"], { mode: "candidate_selection" }>;
+type SssomScoring = Extract<CampaignConfig["scoring"], { mode: "sssom_relation" }>;
+type CertificateScoring = Extract<CampaignConfig["scoring"], { mode: "certificate_review" }>;
 
 const DEFAULT_BINARY: BinaryScoring = {
   mode: "binary",
@@ -48,6 +55,16 @@ const DEFAULT_PARTITION: PartitionScoring = {
 };
 const DEFAULT_EXCLUSION: ExclusionScoring = {
   mode: "exclusion",
+};
+const DEFAULT_CANDIDATE: CandidateScoring = {
+  mode: "candidate_selection",
+};
+const DEFAULT_SSSOM: SssomScoring = {
+  mode: "sssom_relation",
+  sssom: { exactOnly: false },
+};
+const DEFAULT_CERTIFICATE: CertificateScoring = {
+  mode: "certificate_review",
 };
 
 function SectionHeading({ children }: { children: React.ReactNode }) {
@@ -113,6 +130,9 @@ export function CampaignConfigEditor({
   const [savedExclusion, setSavedExclusion] = useState<ExclusionScoring>(
     value.scoring.mode === "exclusion" ? value.scoring : DEFAULT_EXCLUSION,
   );
+  const [savedSssom, setSavedSssom] = useState<SssomScoring>(
+    value.scoring.mode === "sssom_relation" ? value.scoring : DEFAULT_SSSOM,
+  );
 
   const mode = value.scoring.mode;
 
@@ -120,7 +140,8 @@ export function CampaignConfigEditor({
     if (scoring.mode === "binary") setSavedBinary(scoring);
     else if (scoring.mode === "numeric") setSavedNumeric(scoring);
     else if (scoring.mode === "partition") setSavedPartition(scoring);
-    else setSavedExclusion(scoring);
+    else if (scoring.mode === "exclusion") setSavedExclusion(scoring);
+    else if (scoring.mode === "sssom_relation") setSavedSssom(scoring);
 
     // Follow the range: when the numeric min/max changes and the consensus
     // thresholds are still the values we auto-seeded for the OLD range (i.e.
@@ -164,15 +185,22 @@ export function CampaignConfigEditor({
     if (mode === "binary") setSavedBinary(value.scoring as BinaryScoring);
     else if (mode === "numeric") setSavedNumeric(value.scoring as NumericScoring);
     else if (mode === "partition") setSavedPartition(value.scoring as PartitionScoring);
-    else setSavedExclusion(value.scoring as ExclusionScoring);
-    const restored =
+    else if (mode === "exclusion") setSavedExclusion(value.scoring as ExclusionScoring);
+    else if (mode === "sssom_relation") setSavedSssom(value.scoring as SssomScoring);
+    const restored: CampaignConfig["scoring"] =
       nextMode === "binary"
         ? savedBinary
         : nextMode === "numeric"
           ? savedNumeric
           : nextMode === "partition"
             ? savedPartition
-            : savedExclusion;
+            : nextMode === "exclusion"
+              ? savedExclusion
+              : nextMode === "candidate_selection"
+                ? DEFAULT_CANDIDATE
+                : nextMode === "sssom_relation"
+                  ? savedSssom
+                  : DEFAULT_CERTIFICATE;
     // Seed sensible numeric consensus thresholds the first time a campaign
     // switches to numeric (the schema requires both, with confirm > reject).
     if (
@@ -266,6 +294,30 @@ export function CampaignConfigEditor({
           <div className="flex items-center gap-2">
             <RadioGroupItem value="exclusion" id="mode-exclusion" data-testid="radio-mode-exclusion" />
             <Label htmlFor="mode-exclusion">Exclusion (flag members that don&apos;t belong)</Label>
+          </div>
+          <div className="flex items-center gap-2">
+            <RadioGroupItem
+              value="candidate_selection"
+              id="mode-candidate-selection"
+              data-testid="radio-mode-candidate-selection"
+            />
+            <Label htmlFor="mode-candidate-selection">Candidate Selection (pick top BioMapper candidate)</Label>
+          </div>
+          <div className="flex items-center gap-2">
+            <RadioGroupItem
+              value="sssom_relation"
+              id="mode-sssom-relation"
+              data-testid="radio-mode-sssom-relation"
+            />
+            <Label htmlFor="mode-sssom-relation">SSSOM Relation (exactMatch / closeMatch / broadMatch)</Label>
+          </div>
+          <div className="flex items-center gap-2">
+            <RadioGroupItem
+              value="certificate_review"
+              id="mode-certificate-review"
+              data-testid="radio-mode-certificate-review"
+            />
+            <Label htmlFor="mode-certificate-review">Certificate Review (audit ResolutionCertificate)</Label>
           </div>
         </RadioGroup>
 
@@ -424,13 +476,47 @@ export function CampaignConfigEditor({
                 over-merge (rejected), using the same confirm/reject consensus percentages below.
               </SectionDescription>
             </div>
-          ) : (
+          ) : mode === "exclusion" ? (
             <div className="space-y-3 max-w-md">
               <SectionDescription>
                 Reviewers see each pair&apos;s member variables (from <code>source_metadata.members</code>)
-                with a checkbox and flag any that do NOT belong to the concept. Nothing flagged ⇒ coherent
-                (confirmed); one or more flagged ⇒ an over-merge (rejected), using the same confirm/reject
+                with a checkbox and flag any that do NOT belong to the concept. Nothing flagged implies coherent
+                (confirmed); one or more flagged implies an over-merge (rejected), using the same confirm/reject
                 consensus percentages below. No extra labels to configure.
+              </SectionDescription>
+            </div>
+          ) : mode === "sssom_relation" ? (
+            <div className="space-y-3 max-w-md">
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="sssom-exact-only"
+                  checked={(value.scoring as SssomScoring).sssom.exactOnly}
+                  onCheckedChange={(checked) =>
+                    setScoring({
+                      mode: "sssom_relation",
+                      sssom: { exactOnly: checked },
+                    })
+                  }
+                  data-testid="switch-sssom-exact-only"
+                />
+                <Label htmlFor="sssom-exact-only">
+                  Restrict choices to exactMatch / no_match / unsure only
+                </Label>
+              </div>
+              <SectionDescription>
+                SSSOM predicate classification exports directly to SSSOM TSV with SEMAPV mapping justification.
+              </SectionDescription>
+            </div>
+          ) : mode === "candidate_selection" ? (
+            <div className="space-y-3 max-w-md">
+              <SectionDescription>
+                Reviewers pick from ranked BioMapper candidates or record a disposition (none_match, mixture, unmappable, unsure).
+              </SectionDescription>
+            </div>
+          ) : (
+            <div className="space-y-3 max-w-md">
+              <SectionDescription>
+                Reviewers audit single-entity BioMapper ResolutionCertificates (confirmed, wrong_node, correct_refusal, missing_evidence, unsure).
               </SectionDescription>
             </div>
           )}

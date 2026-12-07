@@ -1,5 +1,6 @@
 import { 
   users, campaigns, pairs, votes, allowedDomains, skippedPairs, importTemplates, campaignMemberships,
+  voteReveals, campaignTemplates,
   type User, type InsertUser,
   type Campaign, type InsertCampaign,
   type Pair, type InsertPair,
@@ -8,7 +9,11 @@ import {
   type InsertSkippedPair,
   type ImportTemplate, type InsertImportTemplate,
   type CampaignWithStats, type UserStats,
-  type MembershipRole
+  type MembershipRole,
+  type VoteReveal,
+  type CampaignTemplate,
+  type InsertCampaignTemplate,
+  type AdjudicationStatus,
 } from "@shared/schema";
 
 // A campaign in the reviewer-home list, tagged with the caller's membership role
@@ -19,18 +24,34 @@ export type CampaignWithViewerRole = CampaignWithStats & {
 };
 import {
   campaignConfigSchema,
+  DEFAULT_BIOMAPPER_REASON_CODES,
   DEFAULT_CAMPAIGN_CONFIG,
+  resolveCampaignConfig,
   type CampaignConfig,
   type EvidenceStatus,
+  type ResolvedCampaignConfig,
 } from "@shared/campaignConfig";
 import { recomputeEvidenceStatusTx, withTransactionRetry, recomputeAndPersistEvidenceStatus } from "./evidenceStatus";
 import {
-  computeKrippendorffAlphaFromVotes,
   summarizeVoteDistribution,
   type VoteDistributionResult,
 } from "./analyticsHelpers";
-import { db } from "./db";
+import { db, isPgliteDb } from "./db";
 import { eq, and, sql, desc, count, not, inArray, lt, gte, between } from "drizzle-orm";
+import { computeScaleAwareAlpha, voteToPolarity } from "./stats/reliability";
+import { runDawidSkene } from "./stats/dawidSkene";
+import { detectNonTransitiveChains } from "./stats/chains";
+import {
+  buildCampaignStatsBundle,
+  buildVerificationReportBundle,
+} from "./stats/reportBuilder";
+import type {
+  AdjudicationItem,
+  AdjudicationQueueResponse,
+  CampaignStatsBundle,
+  ItemPosterior,
+  VerificationReportBundle,
+} from "@shared/statsTypes";
 
 export interface IStorage {
   // Users
@@ -45,7 +66,7 @@ export interface IStorage {
   
   // Campaigns
   getCampaign(id: string): Promise<Campaign | undefined>;
-  getCampaignConfig(campaignId: string): Promise<CampaignConfig>;
+  getCampaignConfig(campaignId: string): Promise<ResolvedCampaignConfig>;
   getAllCampaigns(): Promise<CampaignWithStats[]>;
   getCampaignsWithStats(campaignIds?: string[]): Promise<CampaignWithStats[]>;
   createCampaign(campaign: InsertCampaign): Promise<Campaign>;
@@ -59,15 +80,45 @@ export interface IStorage {
   // Pairs
   getPair(id: string): Promise<Pair | undefined>;
   createPairs(pairsData: InsertPair[]): Promise<number>;
-  getPairIdentifiers(campaignId: string): Promise<{ sourceId: string; targetId: string }[]>;
-  getNextPairForUser(campaignId: string, userId: string): Promise<Pair | null>;
+  getPairIdentifiers(campaignId: string): Promise<{
+    sourceDataset: string;
+    sourceId: string;
+    targetDataset: string | null;
+    targetId: string | null;
+    itemShape: string;
+  }[]>;
+  getNextPairForUser(campaignId: string, userId: string, config?: CampaignConfig): Promise<Pair | null>;
+  getUserWarmupCount(campaignId: string, userId: string): Promise<number>;
+  getCampaignWarmupTotal(campaignId: string): Promise<number>;
   getPairsCount(campaignId: string): Promise<number>;
   getReviewedPairsCount(campaignId: string): Promise<number>;
   getCampaignProgress(campaignId: string): Promise<{ reviewed: number; total: number }>;
   
   // Votes
-  castVote(pairId: string, userId: string, voteData: Pick<InsertVote, "scoreBinary" | "scoreNumeric" | "scorePartition" | "scoreExclusion" | "scoringMode" | "expertSelectedCode" | "reviewerNotes">, config: CampaignConfig): Promise<{ vote: Vote; evidenceStatus: EvidenceStatus }>;
+  castVote(
+    pairId: string,
+    userId: string,
+    voteData: Pick<
+      InsertVote,
+      | "scoreBinary"
+      | "scoreNumeric"
+      | "scorePartition"
+      | "scoreExclusion"
+      | "scoreCandidate"
+      | "scoreSssom"
+      | "scoreCertificate"
+      | "reasonCodes"
+      | "initialVote"
+      | "revealedAiAt"
+      | "isWarmup"
+      | "scoringMode"
+      | "expertSelectedCode"
+      | "reviewerNotes"
+    >,
+    config: CampaignConfig,
+  ): Promise<{ vote: Vote; evidenceStatus: EvidenceStatus }>;
   getVotesByPair(pairId: string): Promise<Vote[]>;
+  hasUserVotedOnPair(pairId: string, userId: string): Promise<boolean>;
   getUserVotes(userId: string): Promise<(Vote & { pair: Pair })[]>;
   getUserVotesCount(userId: string): Promise<number>;
   getUserVotesPerCampaign(userId: string): Promise<{ campaignId: string; campaignName: string; voteCount: number }[]>;
@@ -243,6 +294,43 @@ export interface IStorage {
     count: number;
     cumulative: number;
   }[]>;
+
+  // Stage-1 reveals (human_first_reveal blinding)
+  getVoteReveal(pairId: string, userId: string): Promise<VoteReveal | undefined>;
+  upsertVoteReveal(pairId: string, userId: string, initialVote: Record<string, unknown>): Promise<VoteReveal>;
+  getCampaignReveals(campaignId: string): Promise<VoteReveal[]>;
+
+  // Campaign Templates (#6)
+  getCampaignTemplates(): Promise<CampaignTemplate[]>;
+  getCampaignTemplate(id: string): Promise<CampaignTemplate | undefined>;
+  createCampaignTemplate(template: InsertCampaignTemplate): Promise<CampaignTemplate>;
+  deleteCampaignTemplate(id: string): Promise<void>;
+  ensureDefaultCampaignTemplates(): Promise<CampaignTemplate[]>;
+
+  // Statistical Verification, Reporting, Adjudication, & Deprecation (#47-#55, #4)
+  getCampaignStatsBundle(campaignId: string): Promise<CampaignStatsBundle | null>;
+  getCampaignVerificationReport(campaignId: string): Promise<VerificationReportBundle | null>;
+  getCampaignAdjudications(campaignId: string): Promise<AdjudicationQueueResponse | null>;
+  adjudicatePair(
+    campaignId: string,
+    pairId: string,
+    params: {
+      decision: AdjudicationStatus;
+      resolvedPayload?: Record<string, unknown> | null;
+      reason: string;
+      userId: string;
+      replacedByPairId?: string | null;
+    },
+  ): Promise<Pair | null>;
+  deprecatePair(
+    campaignId: string,
+    pairId: string,
+    params: {
+      reason: string;
+      userId: string;
+      replacedByPairId?: string | null;
+    },
+  ): Promise<Pair | null>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -321,7 +409,7 @@ export class DatabaseStorage implements IStorage {
    * pre-cutover campaigns) or fails validation. Always returns a usable config so
    * the vote/consensus path never has to handle a missing/invalid one.
    */
-  async getCampaignConfig(campaignId: string): Promise<CampaignConfig> {
+  async getCampaignConfig(campaignId: string): Promise<ResolvedCampaignConfig> {
     const [campaign] = await db
       .select({ config: campaigns.config })
       .from(campaigns)
@@ -335,7 +423,7 @@ export class DatabaseStorage implements IStorage {
       );
       return DEFAULT_CAMPAIGN_CONFIG;
     }
-    return parsed.data;
+    return resolveCampaignConfig(parsed.data);
   }
 
   async getAllCampaigns(): Promise<CampaignWithStats[]> {
@@ -357,11 +445,17 @@ export class DatabaseStorage implements IStorage {
     for (const campaign of campaignList) {
       const progress = await this.getCampaignProgress(campaign.id);
 
-      // Evidence-tier breakdown (R12) for progress reporting on the home page.
+      // Evidence-tier breakdown (excluding warmup and hidden sentinels).
       const tierRows = await db
         .select({ status: pairs.evidenceStatus, c: count() })
         .from(pairs)
-        .where(eq(pairs.campaignId, campaign.id))
+        .where(
+          and(
+            eq(pairs.campaignId, campaign.id),
+            eq(pairs.isWarmup, false),
+            eq(pairs.isSentinel, false),
+          ),
+        )
         .groupBy(pairs.evidenceStatus);
       const evidenceTiers: Record<EvidenceStatus, number> = {
         unreviewed: 0,
@@ -369,10 +463,11 @@ export class DatabaseStorage implements IStorage {
         expert_confirmed: 0,
         expert_rejected: 0,
         disputed: 0,
+        deprecated: 0,
       };
       for (const r of tierRows) {
         if (r.status in evidenceTiers) {
-          evidenceTiers[r.status as EvidenceStatus] = r.c;
+          evidenceTiers[r.status as EvidenceStatus] = Number(r.c);
         }
       }
 
@@ -445,15 +540,48 @@ export class DatabaseStorage implements IStorage {
 
     try {
       const config = await this.getCampaignConfig(campaignId);
-      const campaignPairs = await db
-        .select({ id: pairs.id })
-        .from(pairs)
-        .where(eq(pairs.campaignId, campaignId));
-
+      const resolved = resolveCampaignConfig(config);
       let recomputed = 0;
-      for (const { id } of campaignPairs) {
-        await recomputeAndPersistEvidenceStatus(id, config);
-        recomputed += 1;
+
+      if (resolved.consensus.method === "dawid_skene") {
+        recomputed = await withTransactionRetry(() =>
+          db.transaction(async (tx) => {
+            if (!isPgliteDb) {
+              await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+            }
+            // Acquire the same campaign-row lock as castVote so concurrent votes cannot
+            // commit between the campaign-wide EM fit and individual tier writes.
+            await tx.execute(
+              sql`SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaignId} FOR UPDATE`,
+            );
+            const posteriorMap = await this.fitCampaignDawidSkene(tx, campaignId, resolved);
+            const campaignPairs = await tx
+              .select({ id: pairs.id })
+              .from(pairs)
+              .where(eq(pairs.campaignId, campaignId))
+              .orderBy(pairs.id);
+
+            let count = 0;
+            for (const { id } of campaignPairs) {
+              await recomputeEvidenceStatusTx(tx, id, resolved, {
+                dawidSkenePosterior: posteriorMap.get(id) ?? null,
+              });
+              count += 1;
+            }
+            return count;
+          }),
+        );
+      } else {
+        const campaignPairs = await db
+          .select({ id: pairs.id })
+          .from(pairs)
+          .where(eq(pairs.campaignId, campaignId))
+          .orderBy(pairs.id);
+
+        for (const { id } of campaignPairs) {
+          await recomputeAndPersistEvidenceStatus(id, resolved);
+          recomputed += 1;
+        }
       }
 
       await db
@@ -505,39 +633,123 @@ export class DatabaseStorage implements IStorage {
     return inserted.length;
   }
 
-  async getPairIdentifiers(campaignId: string): Promise<{ sourceId: string; targetId: string }[]> {
+  async getPairIdentifiers(campaignId: string): Promise<{
+    sourceDataset: string;
+    sourceId: string;
+    targetDataset: string | null;
+    targetId: string | null;
+    itemShape: string;
+  }[]> {
     return db
-      .select({ sourceId: pairs.sourceId, targetId: pairs.targetId })
+      .select({
+        sourceDataset: pairs.sourceDataset,
+        sourceId: pairs.sourceId,
+        targetDataset: pairs.targetDataset,
+        targetId: pairs.targetId,
+        itemShape: pairs.itemShape,
+      })
       .from(pairs)
       .where(eq(pairs.campaignId, campaignId));
   }
 
-  async getNextPairForUser(campaignId: string, userId: string): Promise<Pair | null> {
-    // Archived/completed campaigns are read-only relics — never serve their pairs
-    // for voting. This is the real isolation boundary (clean-slate cutover), not
-    // just a client-side list filter.
+  async getUserWarmupCount(campaignId: string, userId: string): Promise<number> {
+    const [row] = await db
+      .select({ count: sql<number>`COUNT(DISTINCT ${votes.pairId})::int` })
+      .from(votes)
+      .innerJoin(pairs, eq(votes.pairId, pairs.id))
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, true),
+          eq(votes.userId, userId),
+        ),
+      );
+    return Number(row?.count ?? 0);
+  }
+
+  async getCampaignWarmupTotal(campaignId: string): Promise<number> {
+    const [row] = await db
+      .select({ count: sql<number>`COUNT(*)::int` })
+      .from(pairs)
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, true),
+          not(eq(pairs.evidenceStatus, "deprecated")),
+        ),
+      );
+    return Number(row?.count ?? 0);
+  }
+
+  async getNextPairForUser(
+    campaignId: string,
+    userId: string,
+    config?: CampaignConfig,
+  ): Promise<Pair | null> {
     const campaign = await this.getCampaign(campaignId);
     if (!campaign || campaign.status === "archived" || campaign.status === "completed") {
       return null;
     }
 
-    // Get IDs of pairs user has already voted on or skipped.
-    // NOTE: this exclusion intentionally checks ANY vote (active OR superseded) —
-    // a reviewer who superseded their vote must not be re-served the pair
-    // (Unit 4 EXCEPTION 1). Do NOT add an isActive filter here.
+    const resolved = resolveCampaignConfig(config ?? (await this.getCampaignConfig(campaignId)));
+
+    // Exclude any pair the user has already voted on (active or superseded) or skipped.
     const userVotes = await db
       .select({ pairId: votes.pairId })
       .from(votes)
       .where(eq(votes.userId, userId));
-    
+
     const userSkips = await db
       .select({ pairId: skippedPairs.pairId })
       .from(skippedPairs)
       .where(eq(skippedPairs.userId, userId));
-    
-    const excludedIds = [...userVotes.map(v => v.pairId), ...userSkips.map(s => s.pairId)];
 
-    // Priority 1: Pairs with 0 evaluations
+    const excludedIds = [...userVotes.map((v) => v.pairId), ...userSkips.map((s) => s.pairId)];
+    const notExcluded =
+      excludedIds.length > 0 ? not(inArray(pairs.id, excludedIds)) : sql`true`;
+
+    if (resolved.calibration.enabled && resolved.calibration.warmupCount > 0) {
+      const completedWarmups = await this.getUserWarmupCount(campaignId, userId);
+      if (completedWarmups < resolved.calibration.warmupCount) {
+        const warmupRows = await db
+          .select()
+          .from(pairs)
+          .where(
+            and(
+              eq(pairs.campaignId, campaignId),
+              eq(pairs.isWarmup, true),
+              not(eq(pairs.evidenceStatus, "deprecated")),
+              notExcluded,
+            ),
+          )
+          .orderBy(pairs.createdAt, pairs.id)
+          .limit(1);
+
+        if (warmupRows.length > 0) {
+          return warmupRows[0];
+        }
+      }
+    }
+
+    const strategyOrder =
+      resolved.queueStrategy === "balanced_n_rater"
+        ? sql`COUNT(${votes.id}), RANDOM()`
+        : resolved.queueStrategy === "uncertainty_first"
+          ? sql`COALESCE(${pairs.llmConfidence}, 0.5) ASC, COUNT(${votes.id}), RANDOM()`
+          : resolved.queueStrategy === "disputed_first"
+            ? sql`CASE WHEN ${pairs.evidenceStatus} = 'disputed' THEN 0 ELSE 1 END, COUNT(${votes.id}), RANDOM()`
+            : sql`
+                CASE
+                  WHEN COUNT(${votes.id}) = 0 THEN 0
+                  WHEN ${pairs.llmConfidence} < 0.7 AND COUNT(${votes.id}) < 3 THEN 1
+                  WHEN ${pairs.evidenceStatus} = 'disputed' THEN 2
+                  ELSE 3
+                END,
+                COUNT(${votes.id}),
+                RANDOM()
+              `;
+
+    // Normal review queue excludes warmup items and deprecated items, while blending hidden sentinels.
     const pairsWithVoteCounts = await db
       .select({
         pair: pairs,
@@ -548,22 +760,13 @@ export class DatabaseStorage implements IStorage {
       .where(
         and(
           eq(pairs.campaignId, campaignId),
-          excludedIds.length > 0 ? not(inArray(pairs.id, excludedIds)) : sql`true`
-        )
+          eq(pairs.isWarmup, false),
+          not(eq(pairs.evidenceStatus, "deprecated")),
+          notExcluded,
+        ),
       )
       .groupBy(pairs.id)
-      .orderBy(
-        sql`
-          CASE
-            WHEN COUNT(${votes.id}) = 0 THEN 0
-            WHEN ${pairs.llmConfidence} < 0.7 AND COUNT(${votes.id}) < 3 THEN 1
-            WHEN ${pairs.evidenceStatus} = 'disputed' THEN 2
-            ELSE 3
-          END,
-          COUNT(${votes.id}),
-          RANDOM()
-        `
-      )
+      .orderBy(strategyOrder)
       .limit(1);
 
     if (pairsWithVoteCounts.length === 0) {
@@ -575,10 +778,16 @@ export class DatabaseStorage implements IStorage {
 
   async getPairsCount(campaignId: string): Promise<number> {
     const [result] = await db
-      .select({ count: count() })
+      .select({ count: sql<number>`COUNT(*)::int` })
       .from(pairs)
-      .where(eq(pairs.campaignId, campaignId));
-    return result?.count || 0;
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          not(eq(pairs.evidenceStatus, "deprecated")),
+        ),
+      );
+    return Number(result?.count ?? 0);
   }
 
   async getReviewedPairsCount(campaignId: string): Promise<number> {
@@ -586,8 +795,16 @@ export class DatabaseStorage implements IStorage {
       .select({ count: sql<number>`COUNT(DISTINCT ${pairs.id})::int` })
       .from(pairs)
       .innerJoin(votes, eq(pairs.id, votes.pairId))
-      .where(and(eq(pairs.campaignId, campaignId), eq(votes.isActive, true)));
-    return result?.count || 0;
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          not(eq(pairs.evidenceStatus, "deprecated")),
+          eq(votes.isActive, true),
+          eq(votes.isWarmup, false),
+        ),
+      );
+    return Number(result?.count ?? 0);
   }
 
   async getCampaignProgress(campaignId: string): Promise<{ reviewed: number; total: number }> {
@@ -597,52 +814,145 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Votes
+  private async fitCampaignDawidSkene(
+    executor: Pick<typeof db, "select">,
+    campaignId: string,
+    resolved: ResolvedCampaignConfig,
+  ): Promise<Map<string, ItemPosterior>> {
+    const campaignVotes = await executor
+      .select({ vote: votes })
+      .from(votes)
+      .innerJoin(pairs, eq(votes.pairId, pairs.id))
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(votes.isActive, true),
+          eq(votes.isWarmup, false),
+        ),
+      );
+    const obs = campaignVotes
+      .map(({ vote: v }) => {
+        if (resolved.scoring.mode === "candidate_selection" && v.scoreCandidate) {
+          if (v.scoreCandidate.disposition === "unsure") return null;
+          const cat =
+            v.scoreCandidate.disposition === "selected" && v.scoreCandidate.selectedId
+              ? `selected:${v.scoreCandidate.selectedId}`
+              : v.scoreCandidate.disposition;
+          return { itemId: v.pairId, userId: v.userId, category: cat };
+        }
+        const polarity = voteToPolarity(v, resolved);
+        if (polarity === null) return null;
+        return {
+          itemId: v.pairId,
+          userId: v.userId,
+          category: polarity ? "positive" : "negative",
+        };
+      })
+      .filter((x): x is { itemId: string; userId: string; category: string } => x !== null);
+    const summary = runDawidSkene(obs);
+    return new Map(summary.itemPosteriors.map((p) => [p.itemId, p]));
+  }
+
   /**
-   * Cast a vote: immutable create-or-supersede + evidence-status recompute, all
-   * in ONE transaction (atomic vote + status). This is the only write path for
-   * votes — it locks the pair row so concurrent casts serialize, and supersedes
-   * the reviewer's prior active vote rather than mutating it (the old row's
-   * content is preserved; only supersededBy/isActive flip).
+   * Cast a vote: immutable create-or-supersede + evidence-status recompute atomically.
    */
   async castVote(
     pairId: string,
     userId: string,
-    voteData: Pick<InsertVote, "scoreBinary" | "scoreNumeric" | "scorePartition" | "scoreExclusion" | "scoringMode" | "expertSelectedCode" | "reviewerNotes">,
+    voteData: Pick<
+      InsertVote,
+      | "scoreBinary"
+      | "scoreNumeric"
+      | "scorePartition"
+      | "scoreExclusion"
+      | "scoreCandidate"
+      | "scoreSssom"
+      | "scoreCertificate"
+      | "reasonCodes"
+      | "initialVote"
+      | "revealedAiAt"
+      | "isWarmup"
+      | "scoringMode"
+      | "expertSelectedCode"
+      | "reviewerNotes"
+    >,
     config: CampaignConfig,
   ): Promise<{ vote: Vote; evidenceStatus: EvidenceStatus }> {
-    // Bounded retry on transient contention (serialization/deadlock/lock_timeout)
-    // so a concurrent cast on the same pair doesn't drop the reviewer's vote.
+    const resolved = resolveCampaignConfig(config);
     return withTransactionRetry(() =>
-    db.transaction(async (tx) => {
-      // Lock the pair row up front so concurrent casts on the same pair serialize.
-      await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
-      await tx.execute(sql`SELECT 1 FROM ${pairs} WHERE ${pairs.id} = ${pairId} FOR UPDATE`);
+      db.transaction(async (tx) => {
+        if (!isPgliteDb) {
+          await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+        }
 
-      // The reviewer's current active vote(s) on this pair (normally 0 or 1).
-      const existingActive = await tx
-        .select({ id: votes.id })
-        .from(votes)
-        .where(and(eq(votes.pairId, pairId), eq(votes.userId, userId), eq(votes.isActive, true)));
+        const [targetPair] = await tx
+          .select({ campaignId: pairs.campaignId })
+          .from(pairs)
+          .where(eq(pairs.id, pairId));
 
-      // Immutable write: always insert a new vote row.
-      const [created] = await tx
-        .insert(votes)
-        .values({ pairId, userId, ...voteData, isActive: true })
-        .returning();
+        // Lock campaign row first when using campaign-wide Dawid-Skene fit so
+        // concurrent votes cannot acquire pair locks in conflicting orders.
+        if (resolved.consensus.method === "dawid_skene" && targetPair) {
+          await tx.execute(
+            sql`SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${targetPair.campaignId} FOR UPDATE`,
+          );
+        }
 
-      // Supersede the prior active vote(s): content stays, flags flip.
-      if (existingActive.length > 0) {
-        await tx
-          .update(votes)
-          .set({ supersededBy: created.id, isActive: false, updatedAt: new Date() })
-          .where(inArray(votes.id, existingActive.map((v) => v.id)));
-      }
+        await tx.execute(sql`SELECT 1 FROM ${pairs} WHERE ${pairs.id} = ${pairId} FOR UPDATE`);
 
-      // Recompute + persist evidence status from the now-current active votes,
-      // within the same transaction (re-locks the already-held pair row).
-      const evidenceStatus = await recomputeEvidenceStatusTx(tx, pairId, config);
-      return { vote: created, evidenceStatus };
-    }),
+        const existingActive = await tx
+          .select({ id: votes.id })
+          .from(votes)
+          .where(and(eq(votes.pairId, pairId), eq(votes.userId, userId), eq(votes.isActive, true)));
+
+        const [created] = await tx
+          .insert(votes)
+          .values({ pairId, userId, ...voteData, isActive: true })
+          .returning();
+
+        if (existingActive.length > 0) {
+          await tx
+            .update(votes)
+            .set({ supersededBy: created.id, isActive: false, updatedAt: new Date() })
+            .where(inArray(votes.id, existingActive.map((v) => v.id)));
+        }
+
+        if (resolved.consensus.method === "dawid_skene" && targetPair) {
+          const posteriorMap = await this.fitCampaignDawidSkene(tx, targetPair.campaignId, resolved);
+          const affectedPairs = await tx
+            .select({ id: pairs.id })
+            .from(pairs)
+            .where(
+              and(
+                eq(pairs.campaignId, targetPair.campaignId),
+                eq(pairs.isWarmup, false),
+                eq(pairs.isSentinel, false),
+                not(eq(pairs.evidenceStatus, "deprecated")),
+              ),
+            )
+            .orderBy(pairs.id);
+
+          let currentStatus: EvidenceStatus | null = null;
+          for (const { id: affectedId } of affectedPairs) {
+            const st = await recomputeEvidenceStatusTx(tx, affectedId, resolved, {
+              dawidSkenePosterior: posteriorMap.get(affectedId) ?? null,
+            });
+            if (affectedId === pairId) {
+              currentStatus = st;
+            }
+          }
+          if (currentStatus === null) {
+            currentStatus = await recomputeEvidenceStatusTx(tx, pairId, resolved, {
+              dawidSkenePosterior: posteriorMap.get(pairId) ?? null,
+            });
+          }
+          return { vote: created, evidenceStatus: currentStatus };
+        }
+
+        const evidenceStatus = await recomputeEvidenceStatusTx(tx, pairId, resolved);
+        return { vote: created, evidenceStatus };
+      }),
     );
   }
 
@@ -653,6 +963,15 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(votes)
       .where(and(eq(votes.pairId, pairId), eq(votes.isActive, true)));
+  }
+
+  async hasUserVotedOnPair(pairId: string, userId: string): Promise<boolean> {
+    const [row] = await db
+      .select({ id: votes.id })
+      .from(votes)
+      .where(and(eq(votes.pairId, pairId), eq(votes.userId, userId)))
+      .limit(1);
+    return !!row;
   }
 
   async getUserVotes(userId: string): Promise<(Vote & { pair: Pair })[]> {
@@ -896,7 +1215,9 @@ export class DatabaseStorage implements IStorage {
   async removeCampaignParticipant(campaignId: string, userId: string): Promise<{ removed: boolean; reason?: "last_owner" | "not_found" }> {
     return withTransactionRetry(() =>
       db.transaction(async (tx) => {
-        await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+        if (!isPgliteDb) {
+          await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+        }
         // Serialize concurrent membership mutations for this campaign.
         await tx.execute(sql`SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${campaignId} FOR UPDATE`);
 
@@ -969,14 +1290,22 @@ export class DatabaseStorage implements IStorage {
 
   // Export
   async getCampaignExportData(campaignId: string) {
-    const campaignPairs = await db.select().from(pairs).where(eq(pairs.campaignId, campaignId));
+    const campaignPairs = await db
+      .select()
+      .from(pairs)
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+        ),
+      );
 
     const result = [];
     for (const pair of campaignPairs) {
       const pairVotes = await this.getVotesByPair(pair.id); // active votes only
       const positiveVotes = pairVotes.filter(v => v.scoreBinary === "match").length;
       const positiveRate = pairVotes.length > 0 ? positiveVotes / pairVotes.length : null;
-      // Total rows in the supersession chain (active + superseded) for provenance.
       const [totalRow] = await db
         .select({ c: count() })
         .from(votes)
@@ -986,7 +1315,7 @@ export class DatabaseStorage implements IStorage {
         pair,
         votes: pairVotes,
         positiveRate,
-        totalVoteCount: totalRow?.c ?? 0,
+        totalVoteCount: Number(totalRow?.c ?? 0),
       });
     }
 
@@ -1004,27 +1333,29 @@ export class DatabaseStorage implements IStorage {
     const { page, limit, search, consensus, minVotes, maxVotes } = options;
     const offset = (page - 1) * limit;
 
-    // Get all pairs with vote/skip aggregates
+    // Exclude calibration warmup and hidden sentinel items from stakeholder results.
     const allPairs = await db
       .select({
         pair: pairs,
         voteCount: sql<number>`COALESCE(COUNT(DISTINCT ${votes.id}), 0)::int`,
         positiveVotes: sql<number>`COALESCE(SUM(CASE WHEN ${votes.scoreBinary} = 'match' THEN 1 ELSE 0 END), 0)::int`,
         negativeVotes: sql<number>`COALESCE(SUM(CASE WHEN ${votes.scoreBinary} = 'no_match' THEN 1 ELSE 0 END), 0)::int`,
-        // Mean of numeric scores among active votes (NULL for binary campaigns —
-        // AVG skips the NULL scoreNumeric of binary votes). Powers the numeric
-        // results "Mean" column.
         meanScore: sql<number | null>`AVG(${votes.scoreNumeric})::float`,
         skipCount: sql<number>`COALESCE(COUNT(DISTINCT ${skippedPairs.id}), 0)::int`,
       })
       .from(pairs)
       .leftJoin(votes, and(eq(pairs.id, votes.pairId), eq(votes.isActive, true)))
       .leftJoin(skippedPairs, eq(pairs.id, skippedPairs.pairId))
-      .where(eq(pairs.campaignId, campaignId))
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+        ),
+      )
       .groupBy(pairs.id)
       .orderBy(desc(pairs.createdAt));
 
-    // Apply filters in memory
     let filteredPairs = allPairs.map(row => ({
       pair: row.pair,
       voteCount: row.voteCount,
@@ -1035,20 +1366,17 @@ export class DatabaseStorage implements IStorage {
       positiveRate: row.voteCount > 0 ? row.positiveVotes / row.voteCount : null,
     }));
 
-    // Search filter
     if (search) {
       const searchLower = search.toLowerCase();
       filteredPairs = filteredPairs.filter(
-        row => 
+        row =>
           row.pair.sourceText.toLowerCase().includes(searchLower) ||
-          row.pair.targetText.toLowerCase().includes(searchLower) ||
+          (row.pair.targetText ?? "").toLowerCase().includes(searchLower) ||
           row.pair.sourceId.toLowerCase().includes(searchLower) ||
-          row.pair.targetId.toLowerCase().includes(searchLower)
+          (row.pair.targetId ?? "").toLowerCase().includes(searchLower)
       );
     }
 
-    // Consensus filter — read the stored evidenceStatus (R12), not a recomputed
-    // threshold. The engine (server/evidenceStatus.ts) owns the threshold math.
     if (consensus) {
       filteredPairs = filteredPairs.filter(row => {
         const status = row.pair.evidenceStatus;
@@ -1056,6 +1384,7 @@ export class DatabaseStorage implements IStorage {
         if (consensus === "match") return status === "expert_confirmed";
         if (consensus === "no_match") return status === "expert_rejected";
         if (consensus === "disagreement") return status === "disputed";
+        if ((consensus as string) === "deprecated") return status === "deprecated";
         return true;
       });
     }
@@ -1149,6 +1478,7 @@ export class DatabaseStorage implements IStorage {
     pairCount: number;
     voteCount: number;
   }> {
+    const config = await this.getCampaignConfig(campaignId);
     const campaignVotes = await db
       .select({
         pairId: votes.pairId,
@@ -1158,12 +1488,40 @@ export class DatabaseStorage implements IStorage {
         scoreNumeric: votes.scoreNumeric,
         scorePartition: votes.scorePartition,
         scoreExclusion: votes.scoreExclusion,
+        scoreCandidate: votes.scoreCandidate,
+        scoreSssom: votes.scoreSssom,
+        scoreCertificate: votes.scoreCertificate,
+        isWarmup: votes.isWarmup,
       })
       .from(votes)
       .innerJoin(pairs, eq(votes.pairId, pairs.id))
-      .where(and(eq(pairs.campaignId, campaignId), eq(votes.isActive, true)));
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+          not(eq(pairs.evidenceStatus, "deprecated")),
+          eq(votes.isActive, true),
+          eq(votes.isWarmup, false),
+        ),
+      );
 
-    return computeKrippendorffAlphaFromVotes(campaignVotes);
+    if (campaignVotes.length === 0) {
+      return { alpha: null, raterCount: 0, pairCount: 0, voteCount: 0 };
+    }
+
+    const res = computeScaleAwareAlpha(campaignVotes, config.scoring.mode, {
+      includeUnsureInAlpha: config.consensus.includeUnsureInAlpha,
+      bootstrapResamples: 0,
+    });
+    const raters = new Set(campaignVotes.map((v) => v.userId));
+    const pairIds = new Set(campaignVotes.map((v) => v.pairId));
+    return {
+      alpha: res.value,
+      raterCount: raters.size,
+      pairCount: pairIds.size,
+      voteCount: campaignVotes.length,
+    };
   }
   
   async getCampaignAnalyticsSummary(visibleCampaignIds?: string[]): Promise<{
@@ -1192,7 +1550,15 @@ export class DatabaseStorage implements IStorage {
         .select({ userId: votes.userId, pairId: votes.pairId, scoreBinary: votes.scoreBinary, scoringMode: votes.scoringMode, createdAt: votes.createdAt })
         .from(votes)
         .innerJoin(pairs, eq(votes.pairId, pairs.id))
-        .where(and(eq(pairs.campaignId, campaign.id), eq(votes.isActive, true)));
+        .where(
+          and(
+            eq(pairs.campaignId, campaign.id),
+            eq(pairs.isWarmup, false),
+            eq(pairs.isSentinel, false),
+            eq(votes.isActive, true),
+            eq(votes.isWarmup, false),
+          ),
+        );
       
       const uniqueReviewers = new Set(campaignVotes.map(v => v.userId)).size;
       const reviewedPairs = new Set(campaignVotes.map(v => v.pairId)).size;
@@ -1203,7 +1569,14 @@ export class DatabaseStorage implements IStorage {
       const [disputed] = await db
         .select({ count: sql<number>`COUNT(*)::int` })
         .from(pairs)
-        .where(and(eq(pairs.campaignId, campaign.id), eq(pairs.evidenceStatus, "disputed")));
+        .where(
+          and(
+            eq(pairs.campaignId, campaign.id),
+            eq(pairs.isWarmup, false),
+            eq(pairs.isSentinel, false),
+            eq(pairs.evidenceStatus, "disputed"),
+          ),
+        );
       const disagreementCount = disputed?.count ?? 0;
       
       const alpha = await this.calculateKrippendorffAlpha(campaign.id);
@@ -1242,11 +1615,23 @@ export class DatabaseStorage implements IStorage {
         scoreNumeric: votes.scoreNumeric,
         scorePartition: votes.scorePartition,
         scoreExclusion: votes.scoreExclusion,
+        scoreCandidate: votes.scoreCandidate,
+        scoreSssom: votes.scoreSssom,
+        scoreCertificate: votes.scoreCertificate,
+        isWarmup: votes.isWarmup,
         createdAt: votes.createdAt,
       })
       .from(votes)
       .innerJoin(pairs, eq(votes.pairId, pairs.id))
-      .where(and(eq(pairs.campaignId, campaignId), eq(votes.isActive, true)));
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+          eq(votes.isActive, true),
+          eq(votes.isWarmup, false),
+        ),
+      );
 
     return summarizeVoteDistribution(campaignVotes);
   }
@@ -1393,7 +1778,16 @@ export class DatabaseStorage implements IStorage {
     numericStdDev: number | null;
     reviewerNotes: { note: string; scoreBinary: Vote["scoreBinary"]; scoreNumeric: number | null }[];
   }[]> {
-    const campaignPairs = await db.select().from(pairs).where(eq(pairs.campaignId, campaignId));
+    const campaignPairs = await db
+      .select()
+      .from(pairs)
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+        ),
+      );
     const pairMap = new Map(campaignPairs.map(p => [p.id, p]));
 
     const allVotes = await db
@@ -1472,7 +1866,16 @@ export class DatabaseStorage implements IStorage {
     disagreementCount: number;
     disagreementRate: number;
   }[]> {
-    const campaignPairs = await db.select().from(pairs).where(eq(pairs.campaignId, campaignId));
+    const campaignPairs = await db
+      .select()
+      .from(pairs)
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+        ),
+      );
 
     const buckets = [
       { name: "0.9-1.0", min: 0.9, max: 1.0 },
@@ -1518,7 +1921,16 @@ export class DatabaseStorage implements IStorage {
       skipRate: number;
     }[];
   }> {
-    const campaignPairs = await db.select().from(pairs).where(eq(pairs.campaignId, campaignId));
+    const campaignPairs = await db
+      .select()
+      .from(pairs)
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(pairs.isSentinel, false),
+        ),
+      );
     const pairMap = new Map(campaignPairs.map(p => [p.id, p]));
     
     const skipsData = await db
@@ -1634,6 +2046,299 @@ export class DatabaseStorage implements IStorage {
     return sortedDays.map(d => {
       cumulative += d.count;
       return { ...d, cumulative };
+    });
+  }
+
+  // Stage-1 cognitive-forcing reveals
+  async getVoteReveal(pairId: string, userId: string): Promise<VoteReveal | undefined> {
+    const [row] = await db
+      .select()
+      .from(voteReveals)
+      .where(and(eq(voteReveals.pairId, pairId), eq(voteReveals.userId, userId)));
+    return row;
+  }
+
+  async upsertVoteReveal(
+    pairId: string,
+    userId: string,
+    initialVote: Record<string, unknown>,
+  ): Promise<VoteReveal> {
+    const inserted = await db
+      .insert(voteReveals)
+      .values({ pairId, userId, initialVote })
+      .onConflictDoNothing({
+        target: [voteReveals.pairId, voteReveals.userId],
+      })
+      .returning();
+    if (inserted.length > 0) {
+      return inserted[0];
+    }
+    const existing = await this.getVoteReveal(pairId, userId);
+    if (!existing) {
+      throw new Error("Vote reveal conflict without existing row");
+    }
+    return existing;
+  }
+
+  async getCampaignReveals(campaignId: string): Promise<VoteReveal[]> {
+    const rows = await db
+      .select({ reveal: voteReveals })
+      .from(voteReveals)
+      .innerJoin(pairs, eq(voteReveals.pairId, pairs.id))
+      .where(eq(pairs.campaignId, campaignId));
+    return rows.map((r) => r.reveal);
+  }
+
+  // Campaign templates (#6)
+  async getCampaignTemplates(): Promise<CampaignTemplate[]> {
+    return db.select().from(campaignTemplates).orderBy(campaignTemplates.createdAt);
+  }
+
+  async getCampaignTemplate(id: string): Promise<CampaignTemplate | undefined> {
+    const [row] = await db.select().from(campaignTemplates).where(eq(campaignTemplates.id, id));
+    return row;
+  }
+
+  async createCampaignTemplate(template: InsertCampaignTemplate): Promise<CampaignTemplate> {
+    const [created] = await db.insert(campaignTemplates).values(template).returning();
+    return created;
+  }
+
+  async deleteCampaignTemplate(id: string): Promise<void> {
+    await db.delete(campaignTemplates).where(eq(campaignTemplates.id, id));
+  }
+
+  async ensureDefaultCampaignTemplates(): Promise<CampaignTemplate[]> {
+    const existing = await this.getCampaignTemplates();
+    const existingNames = new Set(existing.map((t) => t.name));
+
+    const defaults: InsertCampaignTemplate[] = [
+      {
+        name: "Single-Entity Certificate Audit",
+        description: "Audit BioMapper entity mappings and resolution certificates with human-first reveal and warmup calibration.",
+        config: {
+          ...DEFAULT_CAMPAIGN_CONFIG,
+          scoring: { mode: "certificate_review" },
+          blinding: { aiVisibility: "human_first_reveal", randomizeCandidateOrder: false },
+          reasonTaxonomy: {
+            enabled: true,
+            requireReasonOnReject: true,
+            codes: DEFAULT_BIOMAPPER_REASON_CODES,
+          },
+          calibration: { enabled: true, warmupCount: 3 },
+        },
+        createdBy: null,
+      },
+      {
+        name: "2-Cohort Harmonization Review",
+        description: "Evaluate 2-cohort variable links and unresolved items using SSSOM/SKOS mapping predicates.",
+        config: {
+          ...DEFAULT_CAMPAIGN_CONFIG,
+          scoring: { mode: "sssom_relation", sssom: { exactOnly: false } },
+          blinding: { aiVisibility: "always_show", randomizeCandidateOrder: false },
+          reasonTaxonomy: {
+            enabled: true,
+            requireReasonOnReject: true,
+            codes: DEFAULT_BIOMAPPER_REASON_CODES,
+          },
+        },
+        createdBy: null,
+      },
+      {
+        name: "N-Cohort Over-Merge Partition",
+        description: "Partition multi-cohort concept clusters into distinct biological concepts and capture override reasons.",
+        config: {
+          ...DEFAULT_CAMPAIGN_CONFIG,
+          scoring: { mode: "partition", partition: { maxGroups: 8 } },
+          blinding: { aiVisibility: "always_show", randomizeCandidateOrder: false },
+          reasonTaxonomy: {
+            enabled: true,
+            requireReasonOnReject: true,
+            codes: DEFAULT_BIOMAPPER_REASON_CODES,
+          },
+        },
+        createdBy: null,
+      },
+    ];
+
+    const missing = defaults.filter((d) => !existingNames.has(d.name));
+    if (missing.length > 0) {
+      await db.insert(campaignTemplates).values(missing);
+    }
+    return this.getCampaignTemplates();
+  }
+
+  private async loadCampaignBundleInputs(campaignId: string) {
+    const campaign = await this.getCampaign(campaignId);
+    if (!campaign) return null;
+    const config = await this.getCampaignConfig(campaignId);
+    const campaignPairs = await db
+      .select()
+      .from(pairs)
+      .where(eq(pairs.campaignId, campaignId));
+    const voteRows = await db
+      .select({ vote: votes })
+      .from(votes)
+      .innerJoin(pairs, eq(votes.pairId, pairs.id))
+      .where(and(eq(pairs.campaignId, campaignId), eq(votes.isActive, true)));
+    const activeVotes = voteRows.map((r) => r.vote);
+    const reveals = await this.getCampaignReveals(campaignId);
+    const allUsers = await db
+      .select({ id: users.id, email: users.email, displayName: users.displayName })
+      .from(users);
+    const usersById = new Map(allUsers.map((u) => [u.id, u]));
+    return { campaign, config, pairs: campaignPairs, activeVotes, reveals, usersById };
+  }
+
+  async getCampaignStatsBundle(campaignId: string): Promise<CampaignStatsBundle | null> {
+    const inputs = await this.loadCampaignBundleInputs(campaignId);
+    if (!inputs) return null;
+    return buildCampaignStatsBundle(inputs);
+  }
+
+  async getCampaignVerificationReport(
+    campaignId: string,
+  ): Promise<VerificationReportBundle | null> {
+    const inputs = await this.loadCampaignBundleInputs(campaignId);
+    if (!inputs) return null;
+    return buildVerificationReportBundle(inputs);
+  }
+
+  async getCampaignAdjudications(
+    campaignId: string,
+  ): Promise<AdjudicationQueueResponse | null> {
+    const inputs = await this.loadCampaignBundleInputs(campaignId);
+    if (!inputs) return null;
+
+    const votesByPair = new Map<string, Vote[]>();
+    for (const v of inputs.activeVotes) {
+      if (v.isWarmup) continue;
+      const list = votesByPair.get(v.pairId);
+      if (list) list.push(v);
+      else votesByPair.set(v.pairId, [v]);
+    }
+
+    const toAdjudicationItem = (pair: Pair): AdjudicationItem => {
+      const pVotes = votesByPair.get(pair.id) ?? [];
+      const counts: Record<string, number> = {};
+      const reasonSet = new Set<string>();
+      for (const v of pVotes) {
+        const key =
+          v.scoreBinary ??
+          (v.scoreNumeric != null ? String(v.scoreNumeric) : null) ??
+          v.scoreSssom ??
+          v.scoreCertificate?.verdict ??
+          v.scoreCandidate?.disposition ??
+          (v.scorePartition?.groups?.length === 1 ? "coherent" : v.scorePartition ? "over_merge" : null) ??
+          (v.scoreExclusion ? (v.scoreExclusion.excluded.length === 0 ? "coherent" : "over_merge") : "other");
+        counts[key] = (counts[key] ?? 0) + 1;
+        if (Array.isArray(v.reasonCodes)) {
+          for (const rc of v.reasonCodes) reasonSet.add(rc);
+        }
+      }
+      return {
+        pairId: pair.id,
+        sourceId: pair.sourceId,
+        sourceText: pair.sourceText,
+        sourceDataset: pair.sourceDataset,
+        targetId: pair.targetId ?? null,
+        targetText: pair.targetText ?? null,
+        targetDataset: pair.targetDataset ?? null,
+        itemShape: pair.itemShape,
+        evidenceStatus: pair.evidenceStatus as EvidenceStatus,
+        resolutionLayer: pair.resolutionLayer,
+        adjudicationStatus: pair.adjudicationStatus ?? null,
+        adjudicationReason: pair.adjudicationReason ?? null,
+        adjudicatedBy: pair.adjudicatedBy ?? null,
+        adjudicatedAt: pair.adjudicatedAt ? pair.adjudicatedAt.toISOString() : null,
+        deprecatedReason: pair.deprecatedReason ?? null,
+        replacedByPairId: pair.replacedByPairId ?? null,
+        voteSummary: {
+          totalVotes: pVotes.length,
+          voteCounts: counts,
+          reasonCodes: Array.from(reasonSet),
+        },
+      };
+    };
+
+    const nonWarmupNonSentinel = inputs.pairs.filter((p) => !p.isWarmup && !p.isSentinel);
+    const disputedItems = nonWarmupNonSentinel
+      .filter((p) => p.evidenceStatus === "disputed" && !p.adjudicationStatus)
+      .map(toAdjudicationItem);
+    const history = nonWarmupNonSentinel
+      .filter((p) => p.adjudicationStatus != null)
+      .map(toAdjudicationItem);
+    const transitiveChains = detectNonTransitiveChains(nonWarmupNonSentinel);
+
+    return { disputedItems, transitiveChains, history };
+  }
+
+  async adjudicatePair(
+    campaignId: string,
+    pairId: string,
+    params: {
+      decision: AdjudicationStatus;
+      resolvedPayload?: Record<string, unknown> | null;
+      reason: string;
+      userId: string;
+      replacedByPairId?: string | null;
+    },
+  ): Promise<Pair | null> {
+    const [existing] = await db
+      .select()
+      .from(pairs)
+      .where(and(eq(pairs.id, pairId), eq(pairs.campaignId, campaignId)));
+    if (!existing) return null;
+
+    if (params.replacedByPairId) {
+      const [rep] = await db
+        .select({ id: pairs.id })
+        .from(pairs)
+        .where(and(eq(pairs.id, params.replacedByPairId), eq(pairs.campaignId, campaignId)));
+      if (!rep) {
+        throw new Error("Replacement pair not found in campaign");
+      }
+    }
+
+    const nextStatus: EvidenceStatus =
+      params.decision === "adjudicated_confirmed"
+        ? "expert_confirmed"
+        : params.decision === "adjudicated_rejected"
+          ? "expert_rejected"
+          : "deprecated";
+
+    const [updated] = await db
+      .update(pairs)
+      .set({
+        evidenceStatus: nextStatus,
+        adjudicationStatus: params.decision,
+        adjudicationPayload: params.resolvedPayload ?? null,
+        adjudicatedBy: params.userId,
+        adjudicatedAt: new Date(),
+        adjudicationReason: params.reason,
+        deprecatedReason: params.decision === "deprecated" ? params.reason : existing.deprecatedReason,
+        replacedByPairId: params.replacedByPairId ?? existing.replacedByPairId,
+      })
+      .where(eq(pairs.id, pairId))
+      .returning();
+
+    return updated ?? null;
+  }
+
+  async deprecatePair(
+    campaignId: string,
+    pairId: string,
+    params: {
+      reason: string;
+      userId: string;
+      replacedByPairId?: string | null;
+    },
+  ): Promise<Pair | null> {
+    return this.adjudicatePair(campaignId, pairId, {
+      decision: "deprecated",
+      reason: params.reason,
+      userId: params.userId,
+      replacedByPairId: params.replacedByPairId,
     });
   }
 }

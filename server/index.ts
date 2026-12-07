@@ -2,6 +2,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { setupAuth } from "./auth";
 import { serveStatic } from "./static";
+import { ensureDbReady } from "./db";
 import { storage } from "./storage";
 import { createServer } from "http";
 
@@ -66,6 +67,8 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  await ensureDbReady();
+
   // Startup recovery: mark any campaign whose bulk recompute was interrupted by a
   // crash (left in 'running') as 'failed', so the admin UI can offer a retry
   // rather than leaving it permanently stuck. Non-fatal — log and continue.

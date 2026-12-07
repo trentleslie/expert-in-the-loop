@@ -1,19 +1,24 @@
-import { Switch, Route, Redirect, useLocation } from "wouter";
-import { ClerkProvider, SignIn, SignUp } from "@clerk/react";
+import { Switch, Route, Redirect } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useAuth } from "@/lib/auth";
+import {
+  AppAuthProvider,
+  ClerkSignInPage,
+  ClerkSignUpPage,
+  ProtectedRoute,
+  PublicRoute,
+} from "@/lib/auth";
 import { AppShell } from "@/components/AppShell";
-import { PhLogo } from "@/components/ph-logo";
-import { Skeleton } from "@/components/ui/skeleton";
 
 import HomePage from "@/pages/home";
 import JoinPage from "@/pages/join";
 import ReviewPage from "@/pages/review";
 import StatsPage from "@/pages/stats";
 import VoteHistoryPage from "@/pages/vote-history";
+import ReportPage from "@/pages/report";
+import AdjudicatePage from "@/pages/adjudicate";
 import AdminDashboard from "@/pages/admin/dashboard";
 import AdminCampaigns from "@/pages/admin/campaigns";
 import AdminResults from "@/pages/admin/results";
@@ -24,101 +29,20 @@ import AdminAnalytics from "@/pages/admin/analytics";
 import AdminUpload from "@/pages/admin/upload";
 import NotFound from "@/pages/not-found";
 
-const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
-
-function LoadingScreen() {
-  return (
-    <div className="min-h-screen bg-background flex items-center justify-center">
-      <div className="space-y-4 w-full max-w-md p-8">
-        <Skeleton className="h-12 w-12 rounded-full mx-auto" />
-        <Skeleton className="h-4 w-3/4 mx-auto" />
-        <Skeleton className="h-4 w-1/2 mx-auto" />
-      </div>
-    </div>
-  );
-}
-
-function ProtectedRoute({
+function AppProtectedRoute({
   children,
   requireAdmin = false,
 }: {
   children: React.ReactNode;
   requireAdmin?: boolean;
 }) {
-  const { isAuthenticated, isLoading, isAdmin } = useAuth();
-  const [location] = useLocation();
-
-  if (isLoading) {
-    return <LoadingScreen />;
-  }
-
-  if (!isAuthenticated) {
-    // Preserve the intended path (e.g. a campaign join link) so Clerk returns
-    // the user there after sign-in, instead of dropping them on a generic home.
-    return <Redirect to={`/login?redirect=${encodeURIComponent(location)}`} />;
-  }
-
-  if (requireAdmin && !isAdmin) {
-    return <Redirect to="/" />;
-  }
-
-  return <AppShell>{children}</AppShell>;
-}
-
-function PublicRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
-
-  if (isLoading) {
-    return <LoadingScreen />;
-  }
-
-  if (isAuthenticated) {
-    return <Redirect to="/" />;
-  }
-
-  return <>{children}</>;
-}
-
-// Where to send the user after sign-in. Robust across the OAuth round-trip:
-// the `?redirect=` query (set by ProtectedRoute when bouncing an unauthenticated
-// deep-link visitor) is lost on the /login/sso-callback subpath, so we persist
-// it in sessionStorage. Only relative paths are honored (no open redirects).
-function readPostSignInRedirect(): string {
-  const isRelative = (v: string | null): v is string =>
-    !!v && v.startsWith("/") && !v.startsWith("//");
-  const fromQuery = new URLSearchParams(window.location.search).get("redirect");
-  if (isRelative(fromQuery)) {
-    sessionStorage.setItem("postSignInRedirect", fromQuery);
-  } else if (window.location.pathname === "/login") {
-    // Fresh sign-in with no target — don't reuse a stale one from a prior visit.
-    sessionStorage.removeItem("postSignInRedirect");
-  }
-  const stored = sessionStorage.getItem("postSignInRedirect");
-  return isRelative(stored) ? stored : "/";
-}
-
-function ClerkSignInPage() {
-  const redirectUrl = readPostSignInRedirect();
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col items-center justify-center p-4">
-      <PhLogo className="h-8 mb-6" />
-      <SignIn
-        routing="path"
-        path="/login"
-        signUpUrl="/sign-up"
-        forceRedirectUrl={redirectUrl}
-        signUpForceRedirectUrl={redirectUrl}
-      />
-    </div>
-  );
-}
-
-function ClerkSignUpPage() {
-  return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col items-center justify-center p-4">
-      <PhLogo className="h-8 mb-6" />
-      <SignUp routing="path" path="/sign-up" signInUrl="/login" />
-    </div>
+    <ProtectedRoute
+      requireAdmin={requireAdmin}
+      renderShell={(content) => <AppShell>{content}</AppShell>}
+    >
+      {children}
+    </ProtectedRoute>
   );
 }
 
@@ -148,84 +72,102 @@ function Router() {
         </PublicRoute>
       </Route>
 
-      {/* Protected reviewer routes */}
+      {/* Protected reviewer & campaign-owner routes */}
       <Route path="/">
-        <ProtectedRoute>
+        <AppProtectedRoute>
           <HomePage />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/campaigns/:id/join">
-        <ProtectedRoute>
+        <AppProtectedRoute>
           <JoinPage />
-        </ProtectedRoute>
+        </AppProtectedRoute>
+      </Route>
+
+      <Route path="/campaigns/:id/results">
+        <AppProtectedRoute>
+          <AdminResults />
+        </AppProtectedRoute>
+      </Route>
+
+      <Route path="/campaigns/:id/report">
+        <AppProtectedRoute>
+          <ReportPage />
+        </AppProtectedRoute>
+      </Route>
+
+      <Route path="/campaigns/:id/adjudicate">
+        <AppProtectedRoute>
+          <AdjudicatePage />
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/review/:id">
-        <ProtectedRoute>
+        <AppProtectedRoute>
           <ReviewPage />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/stats">
-        <ProtectedRoute>
+        <AppProtectedRoute>
           <StatsPage />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/vote-history">
-        <ProtectedRoute>
+        <AppProtectedRoute>
           <VoteHistoryPage />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       {/* Protected admin routes */}
       <Route path="/admin">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminDashboard />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/admin/campaigns">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminCampaigns />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/admin/campaigns/:id/results">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminResults />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/admin/campaigns/:id/upload">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminUpload />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/admin/database">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminDatabase />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/admin/users">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminUsers />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/admin/settings">
-        <ProtectedRoute requireAdmin>
+        <AppProtectedRoute requireAdmin>
           <AdminSettings />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       <Route path="/analytics">
-        <ProtectedRoute>
+        <AppProtectedRoute>
           <AdminAnalytics />
-        </ProtectedRoute>
+        </AppProtectedRoute>
       </Route>
 
       {/* 404 */}
@@ -235,25 +177,15 @@ function Router() {
 }
 
 function App() {
-  const [, setLocation] = useLocation();
-
   return (
-    <ClerkProvider
-      publishableKey={clerkPubKey}
-      routerPush={(to) => setLocation(to)}
-      routerReplace={(to) => setLocation(to, { replace: true })}
-      signInUrl="/login"
-      signUpUrl="/sign-up"
-      signInFallbackRedirectUrl="/"
-      afterSignOutUrl="/login"
-    >
-      <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={queryClient}>
+      <AppAuthProvider>
         <TooltipProvider>
           <Router />
           <Toaster />
         </TooltipProvider>
-      </QueryClientProvider>
-    </ClerkProvider>
+      </AppAuthProvider>
+    </QueryClientProvider>
   );
 }
 

@@ -40,6 +40,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { Campaign, ImportTemplate } from "@shared/schema";
+import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
 import {
   ColumnMapper,
   type ColumnMappings,
@@ -332,7 +333,9 @@ function FileUploadStep({
     const dropped = e.dataTransfer.files[0];
     if (
       dropped &&
-      (dropped.name.endsWith(".csv") || dropped.name.endsWith(".tsv"))
+      (dropped.name.endsWith(".csv") ||
+        dropped.name.endsWith(".tsv") ||
+        dropped.name.endsWith(".json"))
     ) {
       handleFileSelect(dropped);
     }
@@ -359,7 +362,7 @@ function FileUploadStep({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv,.tsv"
+          accept=".csv,.tsv,.json"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -381,7 +384,7 @@ function FileUploadStep({
               Click to upload or drag and drop
             </p>
             <p className="text-xs text-muted-foreground">
-              Supports .csv and .tsv files
+              Supports .json, .csv, and .tsv files
             </p>
           </div>
         )}
@@ -716,6 +719,9 @@ export default function UploadPage() {
   // Wizard state
   const [step, setStep] = useState<WizardStep>(1);
   const [file, setFile] = useState<File | null>(null);
+  const [rawJsonFile, setRawJsonFile] = useState<File | null>(null);
+  const [jsonFormat, setJsonFormat] = useState<string | null>(null);
+  const [jsonError, setJsonError] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
   const [delimiter, setDelimiter] = useState<"," | "\t">(",");
   const [mappings, setMappings] = useState<ColumnMappings | null>(null);
@@ -730,6 +736,10 @@ export default function UploadPage() {
 
   // Handle file selection and parsing
   const handleFileChange = (selectedFile: File | null) => {
+    setJsonError(null);
+    setJsonFormat(null);
+    setRawJsonFile(null);
+
     if (!selectedFile) {
       setFile(null);
       setParsedData(null);
@@ -741,6 +751,59 @@ export default function UploadPage() {
     reader.onload = (e) => {
       const text = e.target?.result as string;
       if (!text) return;
+
+      const trimmed = text.trim();
+      const isJson =
+        selectedFile.name.toLowerCase().endsWith(".json") ||
+        trimmed.startsWith("{") ||
+        trimmed.startsWith("[");
+
+      if (isJson) {
+        try {
+          const parsedJson = JSON.parse(text) as unknown;
+          const normalized = normalizeBiomapperPayload(parsedJson, {
+            campaignId: campaignId ?? "",
+            defaultPairType: campaign?.campaignType ?? "custom",
+          });
+          if (normalized.pairs.length === 0) {
+            setJsonError("JSON payload contains no valid items (missing sourceText/sourceId).");
+            setFile(null);
+            setParsedData(null);
+            setMappings(null);
+            return;
+          }
+          const columns = [
+            "itemShape",
+            "sourceText",
+            "sourceId",
+            "sourceDataset",
+            "targetText",
+            "targetId",
+            "targetDataset",
+          ];
+          const rows = normalized.pairs.map((p) => ({
+            itemShape: String(p.itemShape ?? "pair"),
+            sourceText: p.sourceText,
+            sourceId: p.sourceId,
+            sourceDataset: p.sourceDataset,
+            targetText: p.targetText ?? "",
+            targetId: p.targetId ?? "",
+            targetDataset: p.targetDataset ?? "",
+          }));
+          setRawJsonFile(selectedFile);
+          setJsonFormat(normalized.format);
+          setFile(selectedFile);
+          setParsedData({ columns, rows });
+          setMappings(createDefaultMappings(columns));
+          return;
+        } catch (err) {
+          setJsonError(err instanceof Error ? err.message : "Failed to parse JSON file.");
+          setFile(null);
+          setParsedData(null);
+          setMappings(null);
+          return;
+        }
+      }
 
       const firstLine = text.split(/\r?\n/)[0] || "";
       const detectedDelimiter = detectDelimiter(firstLine);
@@ -759,24 +822,41 @@ export default function UploadPage() {
 
   // Import handler
   const handleImport = async () => {
-    if (!parsedData || !mappings || !campaignId) return;
+    if (!parsedData || (!mappings && !rawJsonFile) || !campaignId) return;
 
     setImporting(true);
     try {
-      const pairs = transformRowsToPairs(
-        parsedData.rows,
-        mappings,
-        campaign?.campaignType ?? "custom"
-      );
+      let expectedCount = parsedData.rows.length;
+      let response: Response;
+      if (rawJsonFile) {
+        const formData = new FormData();
+        formData.append("file", rawJsonFile);
+        response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
+          method: "POST",
+          body: formData,
+          credentials: "include",
+        });
+        if (!response.ok) {
+          const text = (await response.text()) || response.statusText;
+          throw new Error(`${response.status}: ${text}`);
+        }
+      } else {
+        const pairs = transformRowsToPairs(
+          parsedData.rows,
+          mappings!,
+          campaign?.campaignType ?? "custom"
+        );
+        expectedCount = pairs.length;
 
-      const response = await apiRequest(
-        "POST",
-        `/api/campaigns/${campaignId}/pairs`,
-        { pairs }
-      );
+        response = await apiRequest(
+          "POST",
+          `/api/campaigns/${campaignId}/pairs`,
+          { pairs }
+        );
+      }
       const data = await response.json();
 
-      setImportResult({ success: true, count: data.count ?? pairs.length });
+      setImportResult({ success: true, count: data.count ?? expectedCount });
       setStep(3);
 
       // Invalidate campaign queries so stats refresh
@@ -845,8 +925,18 @@ export default function UploadPage() {
               )}
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
-              Upload a CSV or TSV file and map columns to import entity pairs.
+              Upload a JSON, CSV, or TSV file (including BioMapper payloads) to import items.
             </p>
+            {jsonFormat && (
+              <p className="text-xs text-primary mt-1">
+                Detected BioMapper/JSON format: {jsonFormat}
+              </p>
+            )}
+            {jsonError && (
+              <p className="text-xs text-destructive mt-1">
+                {jsonError}
+              </p>
+            )}
           </div>
         </div>
 

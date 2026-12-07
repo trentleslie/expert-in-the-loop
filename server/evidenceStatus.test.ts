@@ -226,3 +226,85 @@ describe("computeEvidenceStatus — observable fallback", () => {
     expect(evidenceStatusMetrics.fallbacks).toBe(1);
   });
 });
+
+describe("computeEvidenceStatus - BioMapper modes, warmup filtering, and Dawid-Skene", () => {
+  it("evaluates candidate_selection mode (confirms modal selectedId, rejects modal negative disposition, ignores unsure in numerator)", () => {
+    const cfg: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      scoring: { mode: "candidate_selection" },
+      consensus: { minVotes: 2, confirmPct: 70, rejectPct: 70 },
+    };
+    const selA: VoteForScoring = {
+      scoreBinary: null,
+      scoreNumeric: null,
+      scoreCandidate: { selectedId: "CHEBI:1", disposition: "selected" },
+    };
+    const selB: VoteForScoring = {
+      scoreBinary: null,
+      scoreNumeric: null,
+      scoreCandidate: { selectedId: "CHEBI:2", disposition: "selected" },
+    };
+    const mix: VoteForScoring = {
+      scoreBinary: null,
+      scoreNumeric: null,
+      scoreCandidate: { selectedId: null, disposition: "mixture" },
+    };
+
+    expect(computeEvidenceStatus(cfg, [selA, selA, selB])).toBe("disputed");
+    expect(computeEvidenceStatus(cfg, [selA, selA, selA])).toBe("expert_confirmed");
+    expect(computeEvidenceStatus(cfg, [mix, mix, selA])).toBe("disputed");
+    expect(computeEvidenceStatus(cfg, [mix, mix, mix])).toBe("expert_rejected");
+  });
+
+  it("evaluates sssom_relation with exactOnly option", () => {
+    const anySkos: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      scoring: { mode: "sssom_relation", sssom: { exactOnly: false } },
+      consensus: { minVotes: 2, confirmPct: 70, rejectPct: 70 },
+    };
+    const exactOnly: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      scoring: { mode: "sssom_relation", sssom: { exactOnly: true } },
+      consensus: { minVotes: 2, confirmPct: 70, rejectPct: 70 },
+    };
+    const close: VoteForScoring = { scoreBinary: null, scoreNumeric: null, scoreSssom: "closeMatch" };
+    const exact: VoteForScoring = { scoreBinary: null, scoreNumeric: null, scoreSssom: "exactMatch" };
+    const noMatch: VoteForScoring = { scoreBinary: null, scoreNumeric: null, scoreSssom: "no_match" };
+
+    expect(computeEvidenceStatus(anySkos, [close, close])).toBe("expert_confirmed");
+    expect(computeEvidenceStatus(exactOnly, [close, close])).toBe("disputed");
+    expect(computeEvidenceStatus(exactOnly, [exact, exact, close])).toBe("expert_confirmed");
+    expect(computeEvidenceStatus(exactOnly, [noMatch, noMatch])).toBe("expert_rejected");
+  });
+
+  it("evaluates certificate_review and excludes warmup votes", () => {
+    const cfg: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      scoring: { mode: "certificate_review" },
+      consensus: { minVotes: 2, confirmPct: 70, rejectPct: 70 },
+    };
+    const ok: VoteForScoring = { scoreBinary: null, scoreNumeric: null, scoreCertificate: { verdict: "correct_refusal" } };
+    const bad: VoteForScoring = { scoreBinary: null, scoreNumeric: null, scoreCertificate: { verdict: "wrong_node", suggestedId: "CHEBI:99" } };
+    const warmupBad: VoteForScoring = { ...bad, isWarmup: true };
+
+    expect(computeEvidenceStatus(cfg, [ok, ok, warmupBad])).toBe("expert_confirmed");
+    expect(computeEvidenceStatus(cfg, [bad, bad])).toBe("expert_rejected");
+  });
+
+  it("uses Dawid-Skene posterior when consensus.method === 'dawid_skene'", () => {
+    const cfg: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      consensus: { minVotes: 2, confirmPct: 75, rejectPct: 75, method: "dawid_skene" },
+    };
+    const status = computeEvidenceStatus(cfg, [bin("match"), bin("no_match")], {
+      dawidSkenePosterior: {
+        itemId: "p1",
+        posteriors: { positive: 0.88, negative: 0.12 },
+        mapCategory: "positive",
+        confidence: 0.88,
+        voteCount: 2,
+      },
+    });
+    expect(status).toBe("expert_confirmed");
+  });
+});

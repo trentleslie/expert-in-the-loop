@@ -58,8 +58,22 @@ export function voteLabel(
     scoreNumeric?: number | null;
     scorePartition?: { groups: string[][] } | null;
     scoreExclusion?: { excluded: string[] } | null;
+    scoreCandidate?: { selectedId: string | null; disposition: string } | null;
+    scoreSssom?: string | null;
+    scoreCertificate?: { verdict: string; suggestedId?: string | null } | null;
   },
 ): string {
+  if (vote.scoreCandidate != null) {
+    return vote.scoreCandidate.disposition === "selected" && vote.scoreCandidate.selectedId
+      ? vote.scoreCandidate.selectedId
+      : vote.scoreCandidate.disposition;
+  }
+  if (vote.scoreSssom) return vote.scoreSssom;
+  if (vote.scoreCertificate != null) {
+    return vote.scoreCertificate.suggestedId
+      ? `${vote.scoreCertificate.verdict} (${vote.scoreCertificate.suggestedId})`
+      : vote.scoreCertificate.verdict;
+  }
   if (vote.scorePartition?.groups) return partitionVoteLabel(vote.scorePartition.groups);
   if (vote.scoreExclusion != null) return exclusionVoteLabel(vote.scoreExclusion.excluded);
   if (vote.scoreNumeric != null) return numericVoteLabel(scoring, vote.scoreNumeric);

@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { campaignConfigSchema, DEFAULT_CAMPAIGN_CONFIG, defaultNumericThresholds } from "./campaignConfig";
+import {
+  campaignConfigSchema,
+  DEFAULT_CAMPAIGN_CONFIG,
+  defaultNumericThresholds,
+  EVIDENCE_STATUS_VALUES,
+  resolveCampaignConfig,
+} from "./campaignConfig";
 
 describe("campaignConfigSchema", () => {
   it("accepts the default (binary) config", () => {
@@ -126,5 +132,84 @@ describe("defaultNumericThresholds", () => {
       consensus: { ...DEFAULT_CAMPAIGN_CONFIG.consensus, ...thresholds },
     };
     expect(campaignConfigSchema.safeParse(cfg).success).toBe(true);
+  });
+});
+
+describe("BioMapper v2 config extensions", () => {
+  it("includes deprecated in EVIDENCE_STATUS_VALUES", () => {
+    expect(EVIDENCE_STATUS_VALUES).toContain("deprecated");
+  });
+
+  it("accepts candidate_selection, sssom_relation (with sssom defaults), and certificate_review", () => {
+    for (const scoring of [
+      { mode: "candidate_selection" as const },
+      { mode: "sssom_relation" as const },
+      { mode: "certificate_review" as const },
+    ]) {
+      const parsed = campaignConfigSchema.safeParse({
+        ...DEFAULT_CAMPAIGN_CONFIG,
+        scoring,
+      });
+      expect(parsed.success).toBe(true);
+      if (parsed.success && parsed.data.scoring.mode === "sssom_relation") {
+        expect(parsed.data.scoring.sssom.exactOnly).toBe(false);
+      }
+    }
+  });
+
+  it("resolves legacy v1 configs cleanly with full BioMapper defaults", () => {
+    const v1 = {
+      scoring: {
+        mode: "binary" as const,
+        binary: { labels: { positive: "Yes", negative: "No", neutral: "Unsure" } },
+      },
+      consensus: { minVotes: 2, confirmPct: 70, rejectPct: 70 },
+      display: { showExternalLinks: false, showAlternatives: false, showMetadataPanel: true },
+      import: { sourcePrefixFilter: false },
+    };
+    const resolved = resolveCampaignConfig(v1);
+    expect(resolved.consensus.method).toBe("threshold");
+    expect(resolved.consensus.includeUnsureInAlpha).toBe(true);
+    expect(resolved.blinding.aiVisibility).toBe("always_show");
+    expect(resolved.blinding.randomizeCandidateOrder).toBe(false);
+    expect(resolved.reasonTaxonomy.enabled).toBe(false);
+    expect(resolved.reasonTaxonomy.codes.length).toBe(7);
+    expect(resolved.queueStrategy).toBe("sequential");
+    expect(resolved.calibration).toEqual({ enabled: false, warmupCount: 3 });
+  });
+
+  it("accepts dawid_skene, human_first_reveal, reasonTaxonomy, calibration, and studyPlan", () => {
+    const cfg = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      scoring: { mode: "certificate_review" as const },
+      consensus: {
+        ...DEFAULT_CAMPAIGN_CONFIG.consensus,
+        method: "dawid_skene" as const,
+        includeUnsureInAlpha: false,
+      },
+      blinding: { aiVisibility: "human_first_reveal" as const, randomizeCandidateOrder: true },
+      reasonTaxonomy: {
+        enabled: true,
+        requireReasonOnReject: true,
+        codes: [{ code: "wrong_id", label: "Wrong ID", semapv: "semapv:ManualMappingCuration" }],
+      },
+      queueStrategy: "uncertainty_first" as const,
+      calibration: { enabled: true, warmupCount: 5 },
+      studyPlan: {
+        targetRaters: 3,
+        expectedAgreement: 0.85,
+        expectedPrevalence: 0.5,
+        desiredCiWidth: 0.15,
+      },
+    };
+    const parsed = campaignConfigSchema.safeParse(cfg);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      const resolved = resolveCampaignConfig(parsed.data);
+      expect(resolved.consensus.method).toBe("dawid_skene");
+      expect(resolved.blinding.aiVisibility).toBe("human_first_reveal");
+      expect(resolved.reasonTaxonomy.requireReasonOnReject).toBe(true);
+      expect(resolved.calibration.warmupCount).toBe(5);
+    }
   });
 });

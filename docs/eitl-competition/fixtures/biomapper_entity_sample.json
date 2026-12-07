@@ -1,0 +1,179 @@
+{
+  "entities": [
+    {
+      "source_id": "HMDB:SYN0001",
+      "name": "Acetyl-D-Carnitine (synthetic stereoisomer)",
+      "dataset": "synth_metabolomics_v1",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYN1001",
+      "chosen_kg_name": "O-acetyl-D-carnitine",
+      "confidence": 0.93,
+      "reasoning": "Exact stereochemical match across synthetic metabolite dictionary and ChEBI stereoisomer node.",
+      "candidates": [
+        {
+          "id": "CHEBI:SYN1001",
+          "label": "O-acetyl-D-carnitine",
+          "dataset": "CHEBI",
+          "score": 0.93,
+          "curies": ["CHEBI:SYN1001", "PUBCHEM:SYN9001"],
+          "isChosen": true
+        },
+        {
+          "id": "CHEBI:SYN1002",
+          "label": "O-acetyl-L-carnitine",
+          "dataset": "CHEBI",
+          "score": 0.61,
+          "curies": ["CHEBI:SYN1002"]
+        },
+        {
+          "id": "CHEBI:SYN1003",
+          "label": "Carnitine zwitterion",
+          "dataset": "CHEBI",
+          "score": 0.28,
+          "curies": ["CHEBI:SYN1003"]
+        }
+      ],
+      "resolution_certificate": {
+        "status": "VERIFIED",
+        "tier": "A",
+        "chosen_id": "CHEBI:SYN1001",
+        "basis": "Stereocenter chirality matches reference InChIKey"
+      }
+    },
+    {
+      "source_id": "LIPID:SYN0002",
+      "name": "PC 34:1 (synthetic phosphatidylcholine summary)",
+      "dataset": "synth_lipidomics_v1",
+      "pair_type": "lipidomics",
+      "resolution_layer": "ai_assisted",
+      "chosen_kg_id": "LIPIDMAPS:SYN2001",
+      "chosen_kg_name": "PC(16:0/18:1(9Z))",
+      "chosen_kg_id_lipid_hint": "LIPIDMAPS:SYN2001",
+      "lipid_resolution": "species_to_sn_isomer_hint",
+      "confidence": 0.72,
+      "reasoning": "Summary composition PC 34:1 mapped heuristically to dominant isomer PC(16:0/18:1); verify whether species-level broadMatch applies.",
+      "candidates": [
+        {
+          "id": "LIPIDMAPS:SYN2001",
+          "label": "PC(16:0/18:1(9Z))",
+          "dataset": "LIPIDMAPS",
+          "score": 0.72,
+          "isChosen": true
+        },
+        {
+          "id": "CHEBI:SYN2002",
+          "label": "phosphatidylcholine(34:1)",
+          "dataset": "CHEBI",
+          "score": 0.69
+        }
+      ],
+      "resolution_certificate": {
+        "status": "NEEDS_EXPERT_CHECK",
+        "tier": "B",
+        "granularity_warning": "Sn-position and double-bond geometry inferred from lipid hint"
+      }
+    },
+    {
+      "source_id": "CHEM:SYN0003",
+      "name": "Hexose-X / Heptose-Y Co-eluting Synthetic Blend",
+      "dataset": "synth_metabolomics_v1",
+      "pair_type": "metabolomics",
+      "resolution_layer": "manual",
+      "name_is_mixture": true,
+      "mapping_status": "REFUSED_MIXTURE",
+      "confidence": 0.14,
+      "reasoning": "Co-eluting mixture entry refused by certificate resolver because no single chemical entity represents both peaks.",
+      "candidates": [
+        {
+          "id": "CHEBI:SYN3001",
+          "label": "D-hexose-X isomer",
+          "dataset": "CHEBI",
+          "score": 0.38
+        },
+        {
+          "id": "CHEBI:SYN3002",
+          "label": "D-heptose-Y isomer",
+          "dataset": "CHEBI",
+          "score": 0.35
+        }
+      ],
+      "resolution_certificate": {
+        "status": "REFUSED_MIXTURE",
+        "refusal_reason": "Co-eluting analyte pair cannot resolve to a single molecular node"
+      }
+    },
+    {
+      "source_id": "CHEM:SYN0004",
+      "name": "Unresolved Synthetic Oxylipin Peak 418.29",
+      "dataset": "synth_metabolomics_v1",
+      "pair_type": "metabolomics",
+      "resolution_layer": "unspecified",
+      "mapping_status": "UNMAPPED",
+      "reasoning": "No synthetic knowledge graph node matched above threshold."
+    },
+    {
+      "source_id": "HMDB:SYN_WARMUP_1",
+      "name": "Synthetic Beta-Alanine Standard (Warmup)",
+      "dataset": "synth_calibration",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYN9001",
+      "chosen_kg_name": "3-aminopropanoic acid",
+      "confidence": 0.98,
+      "reasoning": "Exact canonical synonym match for calibration warmup.",
+      "is_warmup": true,
+      "warmup_explanation": "Synthetic Beta-Alanine and 3-aminopropanoic acid are identical IUPAC synonyms.",
+      "candidates": [
+        {
+          "id": "CHEBI:SYN9001",
+          "label": "3-aminopropanoic acid",
+          "dataset": "CHEBI",
+          "score": 0.98,
+          "isChosen": true
+        },
+        {
+          "id": "CHEBI:SYN9002",
+          "label": "2-aminopropanoic acid (D-alanine)",
+          "dataset": "CHEBI",
+          "score": 0.31
+        }
+      ],
+      "resolution_certificate": {
+        "status": "VERIFIED",
+        "tier": "A",
+        "chosen_id": "CHEBI:SYN9001"
+      }
+    },
+    {
+      "source_id": "HMDB:SYN_SENTINEL_1",
+      "name": "Synthetic Gamma-Butyrobetaine Control",
+      "dataset": "synth_calibration",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYN9010",
+      "chosen_kg_name": "4-trimethylammoniobutanoate",
+      "confidence": 0.96,
+      "reasoning": "Gold-standard quaternary ammonium betaine control.",
+      "is_sentinel": true,
+      "sentinel_expected": {
+        "mode": "certificate_review",
+        "expectedValue": "confirmed"
+      },
+      "candidates": [
+        {
+          "id": "CHEBI:SYN9010",
+          "label": "4-trimethylammoniobutanoate",
+          "dataset": "CHEBI",
+          "score": 0.96,
+          "isChosen": true
+        }
+      ],
+      "resolution_certificate": {
+        "status": "VERIFIED",
+        "tier": "A",
+        "chosen_id": "CHEBI:SYN9010"
+      }
+    }
+  ]
+}

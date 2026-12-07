@@ -60,12 +60,14 @@ const item = (o: Partial<ExportItem> & { pair: Pair }): ExportItem => ({
 const meta = { campaignName: "test4", exportedAt: "2026-06-01T00:00:00.000Z" };
 
 const CANONICAL_FIELDS = [
-  "pair_id", "source_text", "source_dataset", "source_id",
+  "pair_id", "item_shape", "source_text", "source_dataset", "source_id",
   "target_text", "target_dataset", "target_id",
-  "evidence_status", "resolution_layer", "llm_confidence", "llm_model",
+  "evidence_status", "adjudication_status", "resolution_layer", "llm_confidence", "llm_model",
   "active_vote_count", "total_vote_count",
   "positive_votes", "negative_votes", "unsure_votes",
   "coherent_votes", "over_merge_votes", "partition_groupings", "excluded_members",
+  "candidate_selections", "winning_candidate", "sssom_relations", "certificate_verdicts",
+  "reason_codes",
   "positive_rate", "mean_score", "expert_selections", "reviewer_notes",
 ];
 
@@ -207,24 +209,97 @@ describe("serializeExport — CSV/TSV", () => {
 });
 
 describe("format allowlist + helpers", () => {
-  it("isExportFormat accepts only csv/tsv/json", () => {
-    expect(isExportFormat("csv")).toBe(true);
-    expect(isExportFormat("tsv")).toBe(true);
-    expect(isExportFormat("json")).toBe(true);
+  it("isExportFormat accepts csv/tsv/json/sssom/html/md only", () => {
+    for (const fmt of ["csv", "tsv", "json", "sssom", "html", "md"]) {
+      expect(isExportFormat(fmt)).toBe(true);
+    }
     expect(isExportFormat("xml")).toBe(false);
     expect(isExportFormat(undefined)).toBe(false);
     expect(isExportFormat(["csv", "tsv"])).toBe(false);
   });
 
+  it("excludes warmup and sentinel items and handles nullable targets", () => {
+    const rows = buildExportRows([
+      item({
+        pair: pair({ id: "u1", targetId: null, targetText: null, targetDataset: null, itemShape: "unmapped" }),
+        votes: [vote("no_match", { reasonCodes: ["insufficient_context"] })],
+      }),
+      item({ pair: pair({ id: "w1", isWarmup: true }) }),
+      item({ pair: pair({ id: "s1", isSentinel: true }) }),
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].pair_id).toBe("u1");
+    expect(rows[0].target_id).toBe("");
+    expect(rows[0].reason_codes).toBe("insufficient_context");
+  });
+
   it("sanitizes Content-Disposition filenames", () => {
     expect(exportFilename('te"st;4\r\n', "csv")).toBe("te_st_4_export.csv");
     expect(exportFilename("Q4 Review", "tsv")).toBe("Q4_Review_export.tsv");
+    expect(exportFilename("Q4 Review", "sssom")).toBe("Q4_Review_export.sssom.tsv");
     expect(exportFilename("", "json")).toBe("campaign_export.json");
   });
 
   it("maps content types", () => {
     expect(exportContentType("csv")).toBe("text/csv");
     expect(exportContentType("tsv")).toBe("text/tab-separated-values");
+    expect(exportContentType("sssom")).toBe("text/tab-separated-values");
+    expect(exportContentType("html")).toContain("text/html");
+    expect(exportContentType("md")).toContain("text/markdown");
     expect(exportContentType("json")).toBe("application/json");
+  });
+
+  it("includes candidate_selections, winning_candidate, sssom_relations, and certificate_verdicts in shared export rows", () => {
+    const rows = buildExportRows([
+      item({
+        pair: pair({ id: "c1", evidenceStatus: "expert_confirmed" }),
+        votes: [
+          vote(null, {
+            scoringMode: "candidate_selection",
+            scoreCandidate: { selectedId: "CHEBI:B", disposition: "selected" },
+          }),
+          vote(null, {
+            scoringMode: "candidate_selection",
+            scoreCandidate: { selectedId: "CHEBI:B", disposition: "selected" },
+          }),
+        ],
+      }),
+      item({
+        pair: pair({ id: "s1", evidenceStatus: "expert_confirmed" }),
+        votes: [
+          vote(null, { scoringMode: "sssom_relation", scoreSssom: "closeMatch" }),
+          vote(null, { scoringMode: "sssom_relation", scoreSssom: "no_match" }),
+        ],
+      }),
+      item({
+        pair: pair({ id: "cert1", evidenceStatus: "expert_rejected" }),
+        votes: [
+          vote(null, {
+            scoringMode: "certificate_review",
+            scoreCertificate: { verdict: "wrong_node", suggestedId: "CHEBI:ALT" },
+          }),
+        ],
+      }),
+    ]);
+
+    expect(rows[0]).toMatchObject({
+      candidate_selections: "CHEBI:B | CHEBI:B",
+      winning_candidate: "CHEBI:B",
+      positive_votes: 2,
+      negative_votes: 0,
+      positive_rate: "1.000",
+    });
+    expect(rows[1]).toMatchObject({
+      sssom_relations: "closeMatch | no_match",
+      positive_votes: 1,
+      negative_votes: 1,
+      positive_rate: "0.500",
+    });
+    expect(rows[2]).toMatchObject({
+      certificate_verdicts: "wrong_node:CHEBI:ALT",
+      positive_votes: 0,
+      negative_votes: 1,
+      over_merge_votes: 1,
+    });
   });
 });

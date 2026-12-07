@@ -1,0 +1,47 @@
+{
+  "groups": [
+    {
+      "group_id": "GRP:SYN_OVERMERGE_1",
+      "concept_label": "Mixed Aromatic Amino Acid & Kynurenine Cluster",
+      "source_dataset": "synth_harmonize_many",
+      "pair_type": "metabolomics",
+      "resolution_layer": "ai_assisted",
+      "llm_confidence": 0.59,
+      "llm_reasoning": "Contains tryptophan alongside downstream kynurenine derivatives; verify whether over-merged.",
+      "members": [
+        { "id": "alpha:TRP_01", "text": "[alpha] Synthetic L-Tryptophan" },
+        { "id": "beta:TRP_02", "text": "[beta] Tryptophan (Total)" },
+        { "id": "gamma:KYN_01", "text": "[gamma] Synthetic L-Kynurenine" },
+        { "id": "delta:KYNA_01", "text": "[delta] Synthetic Kynurenic Acid" }
+      ]
+    },
+    {
+      "group_id": "GRP:SYN_COHERENT_2",
+      "concept_label": "Coherent Branched-Chain Isoleucine Cluster",
+      "source_dataset": "synth_harmonize_many",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "llm_confidence": 0.94,
+      "llm_reasoning": "All four cohorts measure identical L-isoleucine stereoisomer.",
+      "members": [
+        { "id": "alpha:ILE_01", "text": "[alpha] L-Isoleucine" },
+        { "id": "beta:ILE_02", "text": "[beta] Isoleucine (Synthetic NMR)" },
+        { "id": "gamma:ILE_03", "text": "[gamma] L-Ile Standard" }
+      ]
+    },
+    {
+      "group_id": "GRP:SYN_OVERMERGE_3",
+      "concept_label": "Phosphatidylcholine Granularity Cluster (34:1 vs 34:2)",
+      "source_dataset": "synth_harmonize_many",
+      "pair_type": "lipidomics",
+      "resolution_layer": "ai_assisted",
+      "llm_confidence": 0.47,
+      "llm_reasoning": "Saturation state mismatch between monounsaturated and diunsaturated PC species.",
+      "members": [
+        { "id": "alpha:PC34_1", "text": "[alpha] PC(34:1) Monounsaturated" },
+        { "id": "beta:PC34_1B", "text": "[beta] Phosphatidylcholine 34:1" },
+        { "id": "gamma:PC34_2", "text": "[gamma] PC(34:2) Diunsaturated" }
+      ]
+    }
+  ]
+}

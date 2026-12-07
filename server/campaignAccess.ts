@@ -7,8 +7,8 @@
 // resolveMigrationEmail). The middleware factory exists because a campaignId
 // arrives three ways (route param, pair param, vote param).
 
-import { getAuth } from "@clerk/express";
 import type { Request, RequestHandler } from "express";
+import { getRequestAuth } from "./auth";
 import { storage } from "./storage";
 import type { MembershipRole } from "@shared/schema";
 
@@ -72,7 +72,7 @@ async function resolveCampaignId(
 function makeGuard(source: CampaignIdSource, kind: AccessKind): RequestHandler {
   return async (req, res, next) => {
     try {
-      const auth = getAuth(req);
+      const auth = getRequestAuth(req);
       // Defense-in-depth: routes already carry requireAuth.
       if (!auth?.userId) {
         return res.status(401).json({ message: "Unauthorized" });

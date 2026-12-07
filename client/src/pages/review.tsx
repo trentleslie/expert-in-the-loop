@@ -46,13 +46,23 @@ import {
   FileText,
   Bot,
 } from "lucide-react";
-import type { Campaign, Pair } from "@shared/schema";
-import type { CampaignConfig } from "@shared/campaignConfig";
-import { DEFAULT_CAMPAIGN_CONFIG } from "@shared/campaignConfig";
+import type {
+  Campaign,
+  CandidateVotePayload,
+  CertificateVotePayload,
+  Pair,
+  SssomVoteValue,
+} from "@shared/schema";
+import type { CampaignConfig, ScoringMode } from "@shared/campaignConfig";
+import { DEFAULT_CAMPAIGN_CONFIG, resolveCampaignConfig } from "@shared/campaignConfig";
 import { parseMembers } from "@shared/members";
 
 type NextPairResponse = {
   pair: Pair | null;
+  aiRevealed?: boolean;
+  initialVote?: Record<string, unknown> | null;
+  isWarmup?: boolean;
+  warmupRemaining?: number;
   progress: {
     reviewed: number;
     total: number;
@@ -310,8 +320,8 @@ function KeyboardShortcuts({ scoring }: { scoring: CampaignConfig["scoring"] }) 
     );
   }
 
-  if (scoring.mode === "partition" || scoring.mode === "exclusion") {
-    // Partition grouping and exclusion selection are multi-step (no single-key vote); only Skip has a shortcut.
+  if (scoring.mode !== "binary") {
+    // Non-binary scoring modes (partition, exclusion, BioMapper modes) use Skip only.
     return (
       <div className="flex items-center justify-center gap-6 py-3 text-xs text-muted-foreground flex-wrap">
         <div className="flex items-center gap-1.5">
@@ -379,6 +389,13 @@ export default function ReviewPage() {
   const [sessionStats, setSessionStats] = useState({ reviewCount: 0, streak: 0 });
   const [expertSelectedCode, setExpertSelectedCode] = useState<string | null>(null);
   const [reviewerNotes, setReviewerNotes] = useState("");
+  const [selectedReasonCodes, setSelectedReasonCodes] = useState<string[]>([]);
+  const [revealedOverride, setRevealedOverride] = useState<{
+    pairId: string;
+    pair: Pair;
+    aiRevealed: boolean;
+    initialVote: Record<string, unknown> | null;
+  } | null>(null);
 
   // Accordion panel state with localStorage persistence. A fresh reviewer gets
   // the instructions panel open by default (resolveExpandedPanels); a stored
@@ -417,6 +434,15 @@ export default function ReviewPage() {
   } | {
     type: 'exclusion';
     value: string[]; // the member ids the reviewer flagged as not-belonging
+  } | {
+    type: 'candidate_selection';
+    value: CandidateVotePayload;
+  } | {
+    type: 'sssom_relation';
+    value: SssomVoteValue;
+  } | {
+    type: 'certificate_review';
+    value: CertificateVotePayload;
   } | null>(null);
 
   const [pendingSkip, setPendingSkip] = useState(false);
@@ -434,10 +460,9 @@ export default function ReviewPage() {
     enabled: !!campaignId,
   });
 
-  // Campaign-level config drives scoring mode, labels, and which review-UI
-  // elements show. Fall back to the shared default when unset.
-  const config: CampaignConfig = campaign?.config ?? DEFAULT_CAMPAIGN_CONFIG;
-  const { scoring, display } = config;
+  // Campaign-level config drives scoring mode, labels, blinding, reasons, and UI elements.
+  const config = resolveCampaignConfig(campaign?.config ?? DEFAULT_CAMPAIGN_CONFIG);
+  const { scoring, display, blinding, reasonTaxonomy } = config;
 
   const { 
     data: pairData, 
@@ -450,63 +475,165 @@ export default function ReviewPage() {
     enabled: !!campaignId,
   });
 
+  const basePair = pairData?.pair ?? null;
+  const hasRevealOverride = Boolean(
+    basePair && revealedOverride && revealedOverride.pairId === basePair.id,
+  );
+  const activePair = hasRevealOverride ? revealedOverride!.pair : basePair;
+  const aiRevealed = hasRevealOverride
+    ? revealedOverride!.aiRevealed
+    : (pairData?.aiRevealed ?? blinding.aiVisibility === "always_show");
+  const lockedInitialVote = hasRevealOverride
+    ? revealedOverride!.initialVote
+    : (pairData?.initialVote ?? null);
+  const needsReveal = Boolean(
+    activePair &&
+      !activePair.isWarmup &&
+      blinding.aiVisibility === "human_first_reveal" &&
+      !aiRevealed,
+  );
+
   // Partition and exclusion modes: the member variables live in the pair's sourceMetadata.members.
   // Parsed (ids guaranteed present + unique) and memoized on the metadata object so the array
   // identity is stable across rerenders.
-  const pairSourceMetadata = pairData?.pair?.sourceMetadata;
+  const pairSourceMetadata = activePair?.sourceMetadata;
   const partitionMembers = useMemo(() => parseMembers(pairSourceMetadata), [pairSourceMetadata]);
   const exclusionMembers = partitionMembers;
   const exclusionExcludedIds = exclusionMembers.filter((m) => exclusionFlagged[m.id]).map((m) => m.id);
 
-  // Clear the exclusion selection whenever the pair changes (a fresh pair starts all-unchecked).
+  // Reset per-pair interactive state whenever the active item from next-pair changes.
   useEffect(() => {
     setExclusionFlagged({});
-  }, [pairData?.pair?.id]);
+    setSelectedReasonCodes([]);
+    setPendingVote(null);
+    setRevealedOverride((prev) => (prev && prev.pairId === basePair?.id ? prev : null));
+  }, [basePair?.id]);
+
+  const revealMutation = useMutation({
+    mutationFn: async ({
+      pairId,
+      initialVote,
+    }: {
+      pairId: string;
+      initialVote: Record<string, unknown>;
+    }) => {
+      const response = await apiRequest("POST", `/api/pairs/${pairId}/reveal`, {
+        initialVote,
+      });
+      return (await response.json()) as {
+        pair: Pair;
+        aiRevealed: boolean;
+        initialVote: Record<string, unknown>;
+      };
+    },
+    onSuccess: (data, vars) => {
+      setRevealedOverride({
+        pairId: vars.pairId,
+        pair: data.pair,
+        aiRevealed: data.aiRevealed,
+        initialVote: data.initialVote,
+      });
+      toast({
+        title: "Stage 1 judgment locked",
+        description: "AI evidence is now unlocked. Review it and submit your final vote.",
+        duration: 2500,
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Reveal failed",
+        description: error?.message || "Failed to record Stage 1 judgment. Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
 
   const voteMutation = useMutation({
-    mutationFn: async ({ pairId, scoreBinary, scoreNumeric, scorePartition, scoreExclusion, expertCode, notes, scoringMode }: {
+    mutationFn: async ({
+      pairId,
+      scoreBinary,
+      scoreNumeric,
+      scorePartition,
+      scoreExclusion,
+      scoreCandidate,
+      scoreSssom,
+      scoreCertificate,
+      reasonCodes,
+      expertCode,
+      notes,
+      scoringMode,
+    }: {
       pairId: string;
       scoreBinary: "match" | "no_match" | "unsure" | null;
       scoreNumeric: number | null;
       scorePartition: { groups: string[][] } | null;
       scoreExclusion: { excluded: string[] } | null;
+      scoreCandidate?: CandidateVotePayload | null;
+      scoreSssom?: SssomVoteValue | null;
+      scoreCertificate?: CertificateVotePayload | null;
+      reasonCodes?: string[] | null;
       expertCode: string | null;
       notes: string;
-      scoringMode: "binary" | "numeric" | "partition" | "exclusion";
+      scoringMode: ScoringMode;
     }) => {
-      return apiRequest("POST", `/api/pairs/${pairId}/vote`, {
+      const res = await apiRequest("POST", `/api/pairs/${pairId}/vote`, {
         scoreBinary,
         scoreNumeric,
         scorePartition,
         scoreExclusion,
+        scoreCandidate: scoreCandidate ?? null,
+        scoreSssom: scoreSssom ?? null,
+        scoreCertificate: scoreCertificate ?? null,
+        reasonCodes: reasonCodes && reasonCodes.length > 0 ? reasonCodes : null,
         scoringMode,
         expertSelectedCode: expertCode,
         reviewerNotes: notes || null,
       });
+      return res.json().catch(() => null) as Promise<{
+        warmupFeedback?: {
+          expected: unknown;
+          isCorrect: boolean;
+          explanation: string | null;
+        } | null;
+      } | null>;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       setSessionStats(prev => ({
         reviewCount: prev.reviewCount + 1,
         streak: prev.streak + 1,
       }));
-      // Reset expert selection and notes for next pair
+      // Reset per-item inputs for next pair
       setExpertSelectedCode(null);
       setReviewerNotes("");
-      toast({
-        title: "Vote recorded",
-        description: "Moving to next pair...",
-        duration: 1500,
-      });
+      setSelectedReasonCodes([]);
+      setRevealedOverride(null);
+      if (data?.warmupFeedback) {
+        toast({
+          title: data.warmupFeedback.isCorrect
+            ? "Warmup: matches reference"
+            : "Warmup feedback",
+          description:
+            data.warmupFeedback.explanation ||
+            `Expected reference: ${JSON.stringify(data.warmupFeedback.expected)}`,
+          duration: 3500,
+        });
+      } else {
+        toast({
+          title: "Vote recorded",
+          description: "Moving to next pair...",
+          duration: 1500,
+        });
+      }
       refetchPair();
       queryClient.invalidateQueries({ queryKey: ["/api/users/me/stats"] });
       // Casting a vote can re-tier the pair — refresh campaign progress (home)
       // and the results browser, which prefix-match ["/api/campaigns"] (#11).
       queryClient.invalidateQueries({ queryKey: ["/api/campaigns"] });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to submit vote. Please try again.",
+        description: error?.message || "Failed to submit vote. Please try again.",
         variant: "destructive",
       });
     },
@@ -546,117 +673,230 @@ export default function ReviewPage() {
   // Direct-submit functions take the value explicitly so both the dialog path
   // and the no-dialog (toggle-off) path share one code path. Notes/expert-code
   // are read from state at call time.
+  const reasonList = selectedReasonCodes.length > 0 ? selectedReasonCodes : null;
+
   const submitBinaryVote = useCallback((value: "match" | "no_match" | "unsure") => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scoreBinary: value } });
+      return;
+    }
     voteMutation.mutate({
-      pairId: pairData.pair.id,
+      pairId: activePair.id,
       scoreBinary: value,
       scoreNumeric: null,
       scorePartition: null,
       scoreExclusion: null,
+      reasonCodes: reasonList,
       scoringMode: scoring.mode,
       expertCode: expertSelectedCode,
       notes: reviewerNotes,
     });
-  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
 
   const submitNumericVote = useCallback((value: number) => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scoreNumeric: value } });
+      return;
+    }
     voteMutation.mutate({
-      pairId: pairData.pair.id,
+      pairId: activePair.id,
       scoreBinary: null,
       scoreNumeric: value,
       scorePartition: null,
       scoreExclusion: null,
+      reasonCodes: reasonList,
       scoringMode: scoring.mode,
       expertCode: expertSelectedCode,
       notes: reviewerNotes,
     });
-  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
 
   const submitPartitionVote = useCallback((groups: string[][]) => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scorePartition: { groups } } });
+      return;
+    }
     voteMutation.mutate({
-      pairId: pairData.pair.id,
+      pairId: activePair.id,
       scoreBinary: null,
       scoreNumeric: null,
       scorePartition: { groups },
       scoreExclusion: null,
+      reasonCodes: reasonList,
       scoringMode: scoring.mode,
       expertCode: expertSelectedCode,
       notes: reviewerNotes,
     });
-  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
 
   const submitExclusionVote = useCallback((excluded: string[]) => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scoreExclusion: { excluded } } });
+      return;
+    }
     voteMutation.mutate({
-      pairId: pairData.pair.id,
+      pairId: activePair.id,
       scoreBinary: null,
       scoreNumeric: null,
       scorePartition: null,
       scoreExclusion: { excluded },
+      reasonCodes: reasonList,
       scoringMode: scoring.mode,
       expertCode: expertSelectedCode,
       notes: reviewerNotes,
     });
-  }, [pairData?.pair, voteMutation, scoring.mode, expertSelectedCode, reviewerNotes]);
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
+
+  const submitCandidateVote = useCallback((payload: CandidateVotePayload) => {
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scoreCandidate: payload } });
+      return;
+    }
+    voteMutation.mutate({
+      pairId: activePair.id,
+      scoreBinary: null,
+      scoreNumeric: null,
+      scorePartition: null,
+      scoreExclusion: null,
+      scoreCandidate: payload,
+      reasonCodes: reasonList,
+      scoringMode: scoring.mode,
+      expertCode: expertSelectedCode,
+      notes: reviewerNotes,
+    });
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
+
+  const submitSssomVote = useCallback((value: SssomVoteValue) => {
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scoreSssom: value } });
+      return;
+    }
+    voteMutation.mutate({
+      pairId: activePair.id,
+      scoreBinary: null,
+      scoreNumeric: null,
+      scorePartition: null,
+      scoreExclusion: null,
+      scoreSssom: value,
+      reasonCodes: reasonList,
+      scoringMode: scoring.mode,
+      expertCode: expertSelectedCode,
+      notes: reviewerNotes,
+    });
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
+
+  const submitCertificateVote = useCallback((payload: CertificateVotePayload) => {
+    if (!activePair) return;
+    if (needsReveal) {
+      revealMutation.mutate({ pairId: activePair.id, initialVote: { scoreCertificate: payload } });
+      return;
+    }
+    voteMutation.mutate({
+      pairId: activePair.id,
+      scoreBinary: null,
+      scoreNumeric: null,
+      scorePartition: null,
+      scoreExclusion: null,
+      scoreCertificate: payload,
+      reasonCodes: reasonList,
+      scoringMode: scoring.mode,
+      expertCode: expertSelectedCode,
+      notes: reviewerNotes,
+    });
+  }, [activePair, needsReveal, revealMutation, voteMutation, reasonList, scoring.mode, expertSelectedCode, reviewerNotes]);
 
   const submitSkip = useCallback(() => {
-    if (!pairData?.pair) return;
-    skipMutation.mutate(pairData.pair.id);
-  }, [pairData?.pair, skipMutation]);
+    if (!activePair) return;
+    skipMutation.mutate(activePair.id);
+  }, [activePair, skipMutation]);
 
   const handleBinaryVote = useCallback((score: "match" | "no_match" | "unsure") => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
     if (confirmBeforeSubmit) setPendingVote({ type: 'binary', value: score });
     else submitBinaryVote(score);
-  }, [pairData?.pair, confirmBeforeSubmit, submitBinaryVote]);
+  }, [activePair, confirmBeforeSubmit, submitBinaryVote]);
 
   const handleNumericVote = useCallback((score: number) => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
     if (confirmBeforeSubmit) setPendingVote({ type: 'numeric', value: score });
     else submitNumericVote(score);
-  }, [pairData?.pair, confirmBeforeSubmit, submitNumericVote]);
+  }, [activePair, confirmBeforeSubmit, submitNumericVote]);
 
   const handlePartitionVote = useCallback((groups: string[][]) => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
     if (confirmBeforeSubmit) setPendingVote({ type: 'partition', value: groups });
     else submitPartitionVote(groups);
-  }, [pairData?.pair, confirmBeforeSubmit, submitPartitionVote]);
+  }, [activePair, confirmBeforeSubmit, submitPartitionVote]);
 
   const handleExclusionSubmit = useCallback(() => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
     // Read the lifted selection at submit time (the checkboxes live in the left entity card).
     const excluded = exclusionMembers.filter((m) => exclusionFlagged[m.id]).map((m) => m.id);
     if (confirmBeforeSubmit) setPendingVote({ type: 'exclusion', value: excluded });
     else submitExclusionVote(excluded);
-  }, [pairData?.pair, confirmBeforeSubmit, submitExclusionVote, exclusionMembers, exclusionFlagged]);
+  }, [activePair, confirmBeforeSubmit, submitExclusionVote, exclusionMembers, exclusionFlagged]);
+
+  const handleCandidateVote = useCallback((payload: CandidateVotePayload) => {
+    if (!activePair) return;
+    if (confirmBeforeSubmit) setPendingVote({ type: 'candidate_selection', value: payload });
+    else submitCandidateVote(payload);
+  }, [activePair, confirmBeforeSubmit, submitCandidateVote]);
+
+  const handleSssomVote = useCallback((value: SssomVoteValue) => {
+    if (!activePair) return;
+    if (confirmBeforeSubmit) setPendingVote({ type: 'sssom_relation', value });
+    else submitSssomVote(value);
+  }, [activePair, confirmBeforeSubmit, submitSssomVote]);
+
+  const handleCertificateVote = useCallback((payload: CertificateVotePayload) => {
+    if (!activePair) return;
+    if (confirmBeforeSubmit) setPendingVote({ type: 'certificate_review', value: payload });
+    else submitCertificateVote(payload);
+  }, [activePair, confirmBeforeSubmit, submitCertificateVote]);
 
   const handleSkip = useCallback(() => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
     if (confirmBeforeSubmit) setPendingSkip(true);
     else submitSkip();
-  }, [pairData?.pair, confirmBeforeSubmit, submitSkip]);
+  }, [activePair, confirmBeforeSubmit, submitSkip]);
 
   // Dialog confirm handlers delegate to the shared submit functions. Guard on
-  // pairData?.pair BEFORE closing the dialog: the submit functions no-op without
+  // activePair BEFORE closing the dialog: the submit functions no-op without
   // a pair, so closing unconditionally would silently drop the action (dialog
   // shuts, no vote recorded, no feedback). Keep the dialog open instead.
   const confirmVote = useCallback(() => {
-    if (!pendingVote || !pairData?.pair) return;
+    if (!pendingVote || !activePair) return;
     if (pendingVote.type === 'binary') submitBinaryVote(pendingVote.value);
     else if (pendingVote.type === 'numeric') submitNumericVote(pendingVote.value);
     else if (pendingVote.type === 'partition') submitPartitionVote(pendingVote.value);
-    else submitExclusionVote(pendingVote.value);
+    else if (pendingVote.type === 'exclusion') submitExclusionVote(pendingVote.value);
+    else if (pendingVote.type === 'candidate_selection') submitCandidateVote(pendingVote.value);
+    else if (pendingVote.type === 'sssom_relation') submitSssomVote(pendingVote.value);
+    else submitCertificateVote(pendingVote.value);
     setPendingVote(null);
-  }, [pendingVote, pairData?.pair, submitBinaryVote, submitNumericVote, submitPartitionVote, submitExclusionVote]);
+  }, [
+    pendingVote,
+    activePair,
+    submitBinaryVote,
+    submitNumericVote,
+    submitPartitionVote,
+    submitExclusionVote,
+    submitCandidateVote,
+    submitSssomVote,
+    submitCertificateVote,
+  ]);
 
   const confirmSkip = useCallback(() => {
-    if (!pairData?.pair) return;
+    if (!activePair) return;
     submitSkip();
     setPendingSkip(false);
-  }, [pairData?.pair, submitSkip]);
+  }, [activePair, submitSkip]);
 
   const cancelPendingAction = useCallback(() => {
     setPendingVote(null);
@@ -692,7 +932,14 @@ export default function ReviewPage() {
         return;
       }
 
-      if (voteMutation.isPending || skipMutation.isPending || !pairData?.pair) return;
+      if (
+        voteMutation.isPending ||
+        skipMutation.isPending ||
+        revealMutation.isPending ||
+        !activePair
+      ) {
+        return;
+      }
 
       if (scoring.mode === "numeric") {
         // Numeric mode: single-digit keys (1-9) within the configured range.
@@ -733,13 +980,28 @@ export default function ReviewPage() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleBinaryVote, handleNumericVote, handleSkip, voteMutation.isPending, skipMutation.isPending, pairData?.pair, scoring, pendingVote, pendingSkip, confirmVote, confirmSkip, cancelPendingAction]);
+  }, [
+    handleBinaryVote,
+    handleNumericVote,
+    handleSkip,
+    voteMutation.isPending,
+    skipMutation.isPending,
+    revealMutation.isPending,
+    activePair,
+    scoring,
+    pendingVote,
+    pendingSkip,
+    confirmVote,
+    confirmSkip,
+    cancelPendingAction,
+  ]);
 
   const progress = pairData?.progress 
     ? Math.round((pairData.progress.reviewed / Math.max(pairData.progress.total, 1)) * 100)
     : 0;
 
-  const isSubmitting = voteMutation.isPending || skipMutation.isPending;
+  const isSubmitting =
+    voteMutation.isPending || skipMutation.isPending || revealMutation.isPending;
 
   if (pairError) {
     // A non-member (or a participant who oversteps) gets a clean 403/404 from
@@ -826,7 +1088,7 @@ export default function ReviewPage() {
             <Skeleton className="h-64" />
             <Skeleton className="h-64" />
           </div>
-        ) : !pairData?.pair ? (
+        ) : !activePair ? (
           <Card className="border-card-border">
             <CardContent className="flex flex-col items-center py-16">
               <div className="p-4 rounded-full bg-success-bg mb-4">
@@ -846,6 +1108,49 @@ export default function ReviewPage() {
           </Card>
         ) : (
           <>
+            {activePair.isWarmup && (
+              <div
+                className="rounded-lg border border-primary/30 bg-primary/5 px-4 py-2.5 text-sm text-foreground flex items-center justify-between gap-2"
+                data-testid="banner-warmup-item"
+              >
+                <span>
+                  <strong>Calibration Warmup:</strong> practice item excluded from stakeholder exports
+                  {(pairData?.warmupRemaining ?? 0) > 0
+                    ? ` (${pairData!.warmupRemaining} remaining)`
+                    : ""}
+                  .
+                </span>
+              </div>
+            )}
+
+            {!activePair.isWarmup && blinding.aiVisibility === "human_first_reveal" && (
+              <div
+                className={`rounded-lg border px-4 py-2.5 text-sm flex items-center justify-between gap-2 flex-wrap ${
+                  needsReveal
+                    ? "border-amber-500/40 bg-amber-50/70 text-amber-950"
+                    : "border-emerald-600/30 bg-emerald-50/60 text-emerald-950"
+                }`}
+                data-testid="banner-human-first-reveal"
+              >
+                <span>
+                  {needsReveal ? (
+                    <>
+                      <strong>Stage 1 of 2:</strong> Submit an independent judgment first to unlock AI reasoning and confidence.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Stage 2 of 2:</strong> AI evidence is unlocked (initial judgment locked). Review below and submit your final vote.
+                    </>
+                  )}
+                </span>
+                {lockedInitialVote && (
+                  <Badge variant="outline" className="font-mono text-xs" data-testid="badge-initial-vote">
+                    Stage 1: {JSON.stringify(lockedInitialVote)}
+                  </Badge>
+                )}
+              </div>
+            )}
+
             {/* Campaign Instructions — surfaced at the top, expanded by default.
                 Treat null/empty/whitespace as "no instructions" (the field can be
                 cleared from the admin Configure dialog). */}
@@ -881,35 +1186,54 @@ export default function ReviewPage() {
                   />
                   <EntityCard
                     type="target"
-                    text={pairData.pair.targetText}
-                    dataset={pairData.pair.targetDataset}
-                    id={pairData.pair.targetId}
-                    metadata={pairData.pair.targetMetadata as Record<string, unknown> | null}
+                    text={activePair.targetText ?? "(No mapped target)"}
+                    dataset={activePair.targetDataset ?? "Unmapped"}
+                    id={activePair.targetId ?? "-"}
+                    metadata={activePair.targetMetadata as Record<string, unknown> | null}
                     display={display}
-                    badgeLabel={anchorBadgeLabel(pairData.pair.targetDataset)}
+                    badgeLabel={anchorBadgeLabel(activePair.targetDataset ?? "target")}
                   />
                 </>
               ) : (
                 <>
                   <EntityCard
                     type="source"
-                    text={pairData.pair.sourceText}
-                    dataset={pairData.pair.sourceDataset}
-                    id={pairData.pair.sourceId}
-                    metadata={pairData.pair.sourceMetadata as Record<string, unknown> | null}
+                    text={activePair.sourceText}
+                    dataset={activePair.sourceDataset}
+                    id={activePair.sourceId}
+                    metadata={activePair.sourceMetadata as Record<string, unknown> | null}
                     display={display}
                   />
                   <EntityCard
                     type="target"
-                    text={pairData.pair.targetText}
-                    dataset={pairData.pair.targetDataset}
-                    id={pairData.pair.targetId}
-                    metadata={pairData.pair.targetMetadata as Record<string, unknown> | null}
+                    text={activePair.targetText ?? "(No mapped target)"}
+                    dataset={activePair.targetDataset ?? "Unmapped"}
+                    id={activePair.targetId ?? "-"}
+                    metadata={activePair.targetMetadata as Record<string, unknown> | null}
                     display={display}
                   />
                 </>
               )}
             </div>
+
+            {/* ResolutionCertificate surface for non-certificate_review modes when unblinded */}
+            {scoring.mode !== "certificate_review" && activePair.resolutionCertificate && (
+              <Card className="border-card-border" data-testid="card-pair-certificate">
+                <CardContent className="p-4 text-xs space-y-1.5">
+                  <p className="text-sm font-medium text-foreground">Resolution Certificate</p>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                    {Object.entries(activePair.resolutionCertificate).map(([k, v]) => (
+                      <div key={k} className="flex items-baseline gap-1.5">
+                        <dt className="font-mono text-muted-foreground">{k}:</dt>
+                        <dd className="text-foreground break-all">
+                          {typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </CardContent>
+              </Card>
+            )}
 
             {/* Collapsible context panels (LLM reasoning stays below the cards
                 so reviewers form their own judgment first). */}
@@ -919,7 +1243,7 @@ export default function ReviewPage() {
               className="space-y-2"
             >
               {/* LLM Reasoning Panel */}
-              {(pairData.pair.llmReasoning || pairData.pair.llmConfidence !== null) && (
+              {(activePair.llmReasoning || activePair.llmConfidence !== null) && (
                 <AccordionItem value="llm-reasoning" className="border rounded-lg px-4">
                   <AccordionTrigger className="hover:no-underline py-3">
                     <div className="flex items-center gap-2 text-sm font-medium">
@@ -942,34 +1266,34 @@ export default function ReviewPage() {
                       </p>
                     </div>
 
-                    {pairData.pair.llmConfidence !== null && (
+                    {activePair.llmConfidence !== null && (
                       <div className="flex items-center gap-3 text-sm">
                         <span className="text-muted-foreground">Confidence:</span>
                         <div className="flex items-center gap-2">
                           <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
                             <div
                               className={`h-full transition-all ${
-                                pairData.pair.llmConfidence >= 0.8 ? "bg-green-500" :
-                                pairData.pair.llmConfidence >= 0.6 ? "bg-yellow-500" : "bg-red-500"
+                                activePair.llmConfidence >= 0.8 ? "bg-green-500" :
+                                activePair.llmConfidence >= 0.6 ? "bg-yellow-500" : "bg-red-500"
                               }`}
-                              style={{ width: `${pairData.pair.llmConfidence * 100}%` }}
+                              style={{ width: `${activePair.llmConfidence * 100}%` }}
                             />
                           </div>
                           <span className="font-mono text-xs">
-                            {(pairData.pair.llmConfidence * 100).toFixed(0)}%
+                            {(activePair.llmConfidence * 100).toFixed(0)}%
                           </span>
                         </div>
-                        {pairData.pair.llmModel && (
+                        {activePair.llmModel && (
                           <span className="text-xs text-muted-foreground">
-                            ({pairData.pair.llmModel})
+                            ({activePair.llmModel})
                           </span>
                         )}
                       </div>
                     )}
 
-                    {pairData.pair.llmReasoning && (
+                    {activePair.llmReasoning && (
                       <div className="text-sm text-muted-foreground whitespace-pre-wrap bg-muted/50 rounded-md p-3">
-                        {pairData.pair.llmReasoning}
+                        {activePair.llmReasoning}
                       </div>
                     )}
                   </AccordionContent>
@@ -977,9 +1301,47 @@ export default function ReviewPage() {
               )}
             </Accordion>
 
-            {/* Expert selection and notes */}
+            {/* Expert selection, reason taxonomy, and notes */}
             <Card className="border-card-border">
               <CardContent className="p-4 space-y-4">
+                {reasonTaxonomy.enabled && reasonTaxonomy.codes.length > 0 && !activePair.isWarmup && (
+                  <div className="space-y-2" data-testid="reason-taxonomy-selector">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="text-sm font-medium text-foreground">
+                        Override / Rejection Reason Codes
+                      </label>
+                      {reasonTaxonomy.requireReasonOnReject && !needsReveal && (
+                        <span className="text-xs text-muted-foreground">
+                          Required when rejecting or disagreeing
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {reasonTaxonomy.codes.map((rc) => {
+                        const isSelected = selectedReasonCodes.includes(rc.code);
+                        return (
+                          <Button
+                            key={rc.code}
+                            type="button"
+                            size="sm"
+                            variant={isSelected ? "default" : "outline"}
+                            onClick={() =>
+                              setSelectedReasonCodes((prev) =>
+                                prev.includes(rc.code)
+                                  ? prev.filter((c) => c !== rc.code)
+                                  : [...prev, rc.code],
+                              )
+                            }
+                            data-testid={`button-reason-${rc.code}`}
+                          >
+                            {rc.label}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Expert alternative entry (gated on config.display.showAlternatives).
                     Free-text: the reviewer types the correct identifier directly.
                     Any suggested alternatives are shown as ordinary metadata on the
@@ -1026,12 +1388,12 @@ export default function ReviewPage() {
 
             <Separator />
 
-            {/* Voting controls (config-driven: binary, numeric, partition, or exclusion) */}
+            {/* Voting controls (config-driven across all 7 scoring modes) */}
             <div className="space-y-4">
               <ScoringControls
                 // Remount per pair so in-progress control state (e.g. a partition grouping)
                 // never carries over to the next pair, even when member ids are identical.
-                key={pairData?.pair?.id}
+                key={activePair.id}
                 scoring={scoring}
                 isSubmitting={isSubmitting}
                 binaryValue={pendingVote?.type === "binary" ? pendingVote.value : null}
@@ -1043,6 +1405,14 @@ export default function ReviewPage() {
                 exclusionMemberCount={exclusionMembers.length}
                 exclusionExcludedCount={exclusionExcludedIds.length}
                 onExclusionSubmit={handleExclusionSubmit}
+                candidates={activePair.candidates}
+                candidateValue={pendingVote?.type === "candidate_selection" ? pendingVote.value : null}
+                onCandidateSelect={handleCandidateVote}
+                sssomValue={pendingVote?.type === "sssom_relation" ? pendingVote.value : null}
+                onSssomSelect={handleSssomVote}
+                resolutionCertificate={activePair.resolutionCertificate}
+                certificateValue={pendingVote?.type === "certificate_review" ? pendingVote.value : null}
+                onCertificateSelect={handleCertificateVote}
               />
 
               <div className="flex justify-center">
@@ -1082,10 +1452,10 @@ export default function ReviewPage() {
       <AlertDialog open={!!pendingVote} onOpenChange={() => setPendingVote(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Confirm Vote</AlertDialogTitle>
+            <AlertDialogTitle>{needsReveal ? "Lock Stage 1 Judgment" : "Confirm Vote"}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-3">
-                <p>You are about to submit:</p>
+                <p>{needsReveal ? "Stage 1 will lock your independent choice and reveal AI evidence:" : "You are about to submit:"}</p>
                 <p className="text-2xl font-semibold text-center py-2">
                   {pendingVote?.type === 'binary'
                     ? (scoring.mode === 'binary'
@@ -1108,8 +1478,16 @@ export default function ReviewPage() {
                       : pendingVote?.type === 'exclusion'
                         ? (pendingVote.value.length === 0
                             ? 'One concept'
-                            : `Over-merge — ${pendingVote.value.length} flagged`)
-                        : ''}
+                            : `Over-merge - ${pendingVote.value.length} flagged`)
+                        : pendingVote?.type === 'candidate_selection'
+                          ? (pendingVote.value.disposition === 'selected' && pendingVote.value.selectedId
+                              ? pendingVote.value.selectedId
+                              : pendingVote.value.disposition)
+                          : pendingVote?.type === 'sssom_relation'
+                            ? pendingVote.value
+                            : pendingVote?.type === 'certificate_review'
+                              ? pendingVote.value.verdict
+                              : ''}
                 </p>
                 <p className="text-sm text-muted-foreground">
                   <strong>Notes:</strong> {reviewerNotes.trim() || 'No notes'}
@@ -1119,8 +1497,14 @@ export default function ReviewPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmVote} disabled={voteMutation.isPending}>
-              {voteMutation.isPending ? 'Submitting...' : 'Submit Vote'}
+            <AlertDialogAction onClick={confirmVote} disabled={voteMutation.isPending || revealMutation.isPending}>
+              {revealMutation.isPending
+                ? 'Locking...'
+                : voteMutation.isPending
+                  ? 'Submitting...'
+                  : needsReveal
+                    ? 'Lock & Reveal AI'
+                    : 'Submit Vote'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
