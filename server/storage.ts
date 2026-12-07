@@ -49,6 +49,7 @@ import type {
   AdjudicationItem,
   AdjudicationQueueResponse,
   CampaignStatsBundle,
+  ItemPosterior,
   VerificationReportBundle,
 } from "@shared/statsTypes";
 
@@ -117,6 +118,7 @@ export interface IStorage {
     config: CampaignConfig,
   ): Promise<{ vote: Vote; evidenceStatus: EvidenceStatus }>;
   getVotesByPair(pairId: string): Promise<Vote[]>;
+  hasUserVotedOnPair(pairId: string, userId: string): Promise<boolean>;
   getUserVotes(userId: string): Promise<(Vote & { pair: Pair })[]>;
   getUserVotesCount(userId: string): Promise<number>;
   getUserVotesPerCampaign(userId: string): Promise<{ campaignId: string; campaignName: string; voteCount: number }[]>;
@@ -538,14 +540,23 @@ export class DatabaseStorage implements IStorage {
 
     try {
       const config = await this.getCampaignConfig(campaignId);
+      const resolved = resolveCampaignConfig(config);
+      const posteriorMap =
+        resolved.consensus.method === "dawid_skene"
+          ? await this.fitCampaignDawidSkene(db, campaignId, resolved)
+          : new Map<string, ItemPosterior>();
+
       const campaignPairs = await db
         .select({ id: pairs.id })
         .from(pairs)
-        .where(eq(pairs.campaignId, campaignId));
+        .where(eq(pairs.campaignId, campaignId))
+        .orderBy(pairs.id);
 
       let recomputed = 0;
       for (const { id } of campaignPairs) {
-        await recomputeAndPersistEvidenceStatus(id, config);
+        await recomputeAndPersistEvidenceStatus(id, resolved, {
+          dawidSkenePosterior: posteriorMap.get(id) ?? null,
+        });
         recomputed += 1;
       }
 
@@ -779,6 +790,46 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Votes
+  private async fitCampaignDawidSkene(
+    executor: Pick<typeof db, "select">,
+    campaignId: string,
+    resolved: ResolvedCampaignConfig,
+  ): Promise<Map<string, ItemPosterior>> {
+    const campaignVotes = await executor
+      .select({ vote: votes })
+      .from(votes)
+      .innerJoin(pairs, eq(votes.pairId, pairs.id))
+      .where(
+        and(
+          eq(pairs.campaignId, campaignId),
+          eq(pairs.isWarmup, false),
+          eq(votes.isActive, true),
+          eq(votes.isWarmup, false),
+        ),
+      );
+    const obs = campaignVotes
+      .map(({ vote: v }) => {
+        if (resolved.scoring.mode === "candidate_selection" && v.scoreCandidate) {
+          if (v.scoreCandidate.disposition === "unsure") return null;
+          const cat =
+            v.scoreCandidate.disposition === "selected" && v.scoreCandidate.selectedId
+              ? `selected:${v.scoreCandidate.selectedId}`
+              : v.scoreCandidate.disposition;
+          return { itemId: v.pairId, userId: v.userId, category: cat };
+        }
+        const polarity = voteToPolarity(v, resolved);
+        if (polarity === null) return null;
+        return {
+          itemId: v.pairId,
+          userId: v.userId,
+          category: polarity ? "positive" : "negative",
+        };
+      })
+      .filter((x): x is { itemId: string; userId: string; category: string } => x !== null);
+    const summary = runDawidSkene(obs);
+    return new Map(summary.itemPosteriors.map((p) => [p.itemId, p]));
+  }
+
   /**
    * Cast a vote: immutable create-or-supersede + evidence-status recompute atomically.
    */
@@ -810,12 +861,21 @@ export class DatabaseStorage implements IStorage {
         if (!isPgliteDb) {
           await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
         }
-        await tx.execute(sql`SELECT 1 FROM ${pairs} WHERE ${pairs.id} = ${pairId} FOR UPDATE`);
 
         const [targetPair] = await tx
           .select({ campaignId: pairs.campaignId })
           .from(pairs)
           .where(eq(pairs.id, pairId));
+
+        // Lock campaign row first when using campaign-wide Dawid-Skene fit so
+        // concurrent votes cannot acquire pair locks in conflicting orders.
+        if (resolved.consensus.method === "dawid_skene" && targetPair) {
+          await tx.execute(
+            sql`SELECT 1 FROM ${campaigns} WHERE ${campaigns.id} = ${targetPair.campaignId} FOR UPDATE`,
+          );
+        }
+
+        await tx.execute(sql`SELECT 1 FROM ${pairs} WHERE ${pairs.id} = ${pairId} FOR UPDATE`);
 
         const existingActive = await tx
           .select({ id: votes.id })
@@ -834,50 +894,39 @@ export class DatabaseStorage implements IStorage {
             .where(inArray(votes.id, existingActive.map((v) => v.id)));
         }
 
-        let dawidSkenePosterior = null;
         if (resolved.consensus.method === "dawid_skene" && targetPair) {
-          const campaignVotes = await tx
-            .select({ vote: votes })
-            .from(votes)
-            .innerJoin(pairs, eq(votes.pairId, pairs.id))
+          const posteriorMap = await this.fitCampaignDawidSkene(tx, targetPair.campaignId, resolved);
+          const affectedPairs = await tx
+            .select({ id: pairs.id })
+            .from(pairs)
             .where(
               and(
                 eq(pairs.campaignId, targetPair.campaignId),
                 eq(pairs.isWarmup, false),
-                eq(votes.isActive, true),
-                eq(votes.isWarmup, false),
+                eq(pairs.isSentinel, false),
+                not(eq(pairs.evidenceStatus, "deprecated")),
               ),
-            );
-          const obs = campaignVotes
-            .map(({ vote: v }) => {
-              if (resolved.scoring.mode === "candidate_selection" && v.scoreCandidate) {
-                if (v.scoreCandidate.disposition === "unsure") return null;
-                const cat =
-                  v.scoreCandidate.disposition === "selected" && v.scoreCandidate.selectedId
-                    ? `selected:${v.scoreCandidate.selectedId}`
-                    : v.scoreCandidate.disposition;
-                return { itemId: v.pairId, userId: v.userId, category: cat };
-              }
-              const polarity = voteToPolarity(v, resolved);
-              if (polarity === null) return null;
-              return {
-                itemId: v.pairId,
-                userId: v.userId,
-                category: polarity ? "positive" : "negative",
-              };
-            })
-            .filter((x): x is { itemId: string; userId: string; category: string } => x !== null);
-          const summary = runDawidSkene(obs);
-          dawidSkenePosterior =
-            summary.itemPosteriors.find((p) => p.itemId === pairId) ?? null;
+            )
+            .orderBy(pairs.id);
+
+          let currentStatus: EvidenceStatus | null = null;
+          for (const { id: affectedId } of affectedPairs) {
+            const st = await recomputeEvidenceStatusTx(tx, affectedId, resolved, {
+              dawidSkenePosterior: posteriorMap.get(affectedId) ?? null,
+            });
+            if (affectedId === pairId) {
+              currentStatus = st;
+            }
+          }
+          if (currentStatus === null) {
+            currentStatus = await recomputeEvidenceStatusTx(tx, pairId, resolved, {
+              dawidSkenePosterior: posteriorMap.get(pairId) ?? null,
+            });
+          }
+          return { vote: created, evidenceStatus: currentStatus };
         }
 
-        const evidenceStatus = await recomputeEvidenceStatusTx(
-          tx,
-          pairId,
-          resolved,
-          { dawidSkenePosterior },
-        );
+        const evidenceStatus = await recomputeEvidenceStatusTx(tx, pairId, resolved);
         return { vote: created, evidenceStatus };
       }),
     );
@@ -890,6 +939,15 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(votes)
       .where(and(eq(votes.pairId, pairId), eq(votes.isActive, true)));
+  }
+
+  async hasUserVotedOnPair(pairId: string, userId: string): Promise<boolean> {
+    const [row] = await db
+      .select({ id: votes.id })
+      .from(votes)
+      .where(and(eq(votes.pairId, pairId), eq(votes.userId, userId)))
+      .limit(1);
+    return !!row;
   }
 
   async getUserVotes(userId: string): Promise<(Vote & { pair: Pair })[]> {
@@ -1981,15 +2039,21 @@ export class DatabaseStorage implements IStorage {
     userId: string,
     initialVote: Record<string, unknown>,
   ): Promise<VoteReveal> {
-    const [row] = await db
+    const inserted = await db
       .insert(voteReveals)
       .values({ pairId, userId, initialVote })
-      .onConflictDoUpdate({
+      .onConflictDoNothing({
         target: [voteReveals.pairId, voteReveals.userId],
-        set: { initialVote, revealedAt: new Date() },
       })
       .returning();
-    return row;
+    if (inserted.length > 0) {
+      return inserted[0];
+    }
+    const existing = await this.getVoteReveal(pairId, userId);
+    if (!existing) {
+      throw new Error("Vote reveal conflict without existing row");
+    }
+    return existing;
   }
 
   async getCampaignReveals(campaignId: string): Promise<VoteReveal[]> {

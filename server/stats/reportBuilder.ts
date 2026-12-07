@@ -427,13 +427,32 @@ export function buildVerificationReportBundle(params: {
         desiredCiWidth: sp.desiredCiWidth,
       }).requiredItems;
     }
+    const activeLivePairs = nonWarmupNonSentinel.filter(
+      (p) => p.evidenceStatus !== "deprecated",
+    );
+    const liveIds = new Set(activeLivePairs.map((p) => p.id));
+    const ratersByPair = new Map<string, Set<string>>();
+    for (const v of params.activeVotes) {
+      if (v.isWarmup || !liveIds.has(v.pairId)) continue;
+      let raters = ratersByPair.get(v.pairId);
+      if (!raters) {
+        raters = new Set<string>();
+        ratersByPair.set(v.pairId, raters);
+      }
+      raters.add(v.userId);
+    }
+    const minRatersPerItem = sp.targetRaters ?? resolved.consensus.minVotes;
+    const sufficientlyReviewed = activeLivePairs.filter(
+      (p) => (ratersByPair.get(p.id)?.size ?? 0) >= minRatersPerItem,
+    ).length;
+
     const raterOk = sp.targetRaters == null || stats.raterCount >= sp.targetRaters;
-    const itemOk = targetItems == null || nonWarmupNonSentinel.length >= targetItems;
+    const itemOk = targetItems == null || sufficientlyReviewed >= targetItems;
     studyPlanCheck = {
       targetRaters: sp.targetRaters,
       observedRaters: stats.raterCount,
       targetItems,
-      observedItems: nonWarmupNonSentinel.length,
+      observedItems: sufficientlyReviewed,
       targetMet: raterOk && itemOk,
     };
   }
@@ -527,13 +546,177 @@ export function buildVerificationReportBundle(params: {
   };
 }
 
+function lookupCandidateInfo(
+  pair: Pair,
+  candidateId: string,
+): { objectId: string; objectLabel: string; objectSource: string } {
+  const match = Array.isArray(pair.candidates)
+    ? pair.candidates.find((c) => c.id === candidateId)
+    : undefined;
+  if (match) {
+    return {
+      objectId: match.id,
+      objectLabel: match.label || match.id,
+      objectSource:
+        match.dataset ||
+        (match.id.includes(":") ? match.id.split(":")[0] : pair.targetDataset ?? ""),
+    };
+  }
+  if (pair.targetId === candidateId) {
+    return {
+      objectId: candidateId,
+      objectLabel: pair.targetText ?? candidateId,
+      objectSource:
+        pair.targetDataset ??
+        (candidateId.includes(":") ? candidateId.split(":")[0] : ""),
+    };
+  }
+  return {
+    objectId: candidateId,
+    objectLabel: candidateId,
+    objectSource: candidateId.includes(":") ? candidateId.split(":")[0] : pair.targetDataset ?? "",
+  };
+}
+
+function resolveSssomObject(
+  pair: Pair,
+  pairVotes: readonly Vote[],
+  config: CampaignConfig,
+): {
+  objectId: string;
+  objectLabel: string;
+  objectSource: string;
+  rejectedByDisposition: boolean;
+} {
+  const adjPayload =
+    pair.adjudicationPayload &&
+    typeof pair.adjudicationPayload === "object" &&
+    !Array.isArray(pair.adjudicationPayload)
+      ? (pair.adjudicationPayload as Record<string, unknown>)
+      : null;
+  const adjId = adjPayload
+    ? [adjPayload.selectedId, adjPayload.targetId, adjPayload.suggestedId].find(
+        (v): v is string => typeof v === "string" && v.trim() !== "",
+      )
+    : undefined;
+  if (adjId) {
+    return { ...lookupCandidateInfo(pair, adjId.trim()), rejectedByDisposition: false };
+  }
+
+  if (config.scoring.mode === "candidate_selection") {
+    const counts = new Map<string, number>();
+    for (const v of pairVotes) {
+      if (!v.scoreCandidate || v.scoreCandidate.disposition === "unsure") continue;
+      const key =
+        v.scoreCandidate.disposition === "selected" && v.scoreCandidate.selectedId
+          ? `selected:${v.scoreCandidate.selectedId}`
+          : v.scoreCandidate.disposition;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const modal = Array.from(counts.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )[0]?.[0];
+    if (modal?.startsWith("selected:")) {
+      const chosenId = modal.slice("selected:".length);
+      return { ...lookupCandidateInfo(pair, chosenId), rejectedByDisposition: false };
+    }
+    if (modal === "none_match" || modal === "mixture" || modal === "unmappable") {
+      return {
+        objectId: pair.targetId ?? "",
+        objectLabel: pair.targetText ?? "",
+        objectSource: pair.targetDataset ?? "",
+        rejectedByDisposition: true,
+      };
+    }
+  }
+
+  if (config.scoring.mode === "certificate_review") {
+    const suggestedCounts = new Map<string, number>();
+    for (const v of pairVotes) {
+      if (
+        v.scoreCertificate?.verdict === "wrong_node" &&
+        typeof v.scoreCertificate.suggestedId === "string" &&
+        v.scoreCertificate.suggestedId.trim() !== ""
+      ) {
+        const sid = v.scoreCertificate.suggestedId.trim();
+        suggestedCounts.set(sid, (suggestedCounts.get(sid) ?? 0) + 1);
+      }
+    }
+    const topSuggested = Array.from(suggestedCounts.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )[0]?.[0];
+    if (topSuggested && pair.evidenceStatus === "expert_confirmed") {
+      return { ...lookupCandidateInfo(pair, topSuggested), rejectedByDisposition: false };
+    }
+  }
+
+  return {
+    objectId: pair.targetId ?? "",
+    objectLabel: pair.targetText ?? "",
+    objectSource: pair.targetDataset ?? "",
+    rejectedByDisposition: false,
+  };
+}
+
+function sssomPredicateForCohortGroup(pair: Pair): {
+  predicate: string;
+  justification: string;
+} {
+  if (pair.adjudicationStatus === "adjudicated_rejected") {
+    return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
+  }
+  if (pair.adjudicationStatus === "adjudicated_confirmed") {
+    return { predicate: "skos:exactMatch", justification: "semapv:ManualMappingCuration" };
+  }
+  if (pair.evidenceStatus === "expert_rejected") {
+    return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
+  }
+  if (pair.evidenceStatus === "expert_confirmed") {
+    return { predicate: "skos:exactMatch", justification: "semapv:ManualMappingCuration" };
+  }
+  return { predicate: "skos:relatedMatch", justification: "semapv:ManualMappingCuration" };
+}
+
 function sssomPredicateForItem(
   pair: Pair,
   pairVotes: readonly Vote[],
   config: CampaignConfig,
+  resolvedObject: { objectId: string; rejectedByDisposition: boolean },
 ): { predicate: string; justification: string } {
-  if (pair.targetId == null || pair.targetId === "") {
+  // Owner adjudication takes precedence over raw vote tallies.
+  if (pair.adjudicationStatus === "adjudicated_rejected") {
+    return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
+  }
+  if (pair.adjudicationStatus === "adjudicated_confirmed") {
+    const adjPayload =
+      pair.adjudicationPayload &&
+      typeof pair.adjudicationPayload === "object" &&
+      !Array.isArray(pair.adjudicationPayload)
+        ? (pair.adjudicationPayload as Record<string, unknown>)
+        : null;
+    const explicitRel = adjPayload
+      ? [adjPayload.scoreSssom, adjPayload.predicate].find(
+          (v): v is string => typeof v === "string" && v.trim() !== "",
+        )
+      : undefined;
+    if (explicitRel) {
+      const normalizedRel = explicitRel.replace(/^skos:/, "").replace(/^sssom:/, "");
+      if (normalizedRel === "no_match" || normalizedRel === "NoMatch") {
+        return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
+      }
+      return { predicate: `skos:${normalizedRel}`, justification: "semapv:ManualMappingCuration" };
+    }
+    if (!resolvedObject.objectId) {
+      return { predicate: "sssom:NoMatch", justification: "semapv:Unmapped" };
+    }
+    return { predicate: "skos:exactMatch", justification: "semapv:ManualMappingCuration" };
+  }
+
+  if (!resolvedObject.objectId) {
     return { predicate: "sssom:NoMatch", justification: "semapv:Unmapped" };
+  }
+  if (resolvedObject.rejectedByDisposition || pair.evidenceStatus === "expert_rejected") {
+    return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
   }
   if (config.scoring.mode === "sssom_relation") {
     const counts = new Map<string, number>();
@@ -542,16 +725,15 @@ function sssomPredicateForItem(
         counts.set(v.scoreSssom, (counts.get(v.scoreSssom) ?? 0) + 1);
       }
     }
-    const modal = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const modal = Array.from(counts.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )[0]?.[0];
     if (modal === "no_match") {
       return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
     }
     if (modal) {
       return { predicate: `skos:${modal}`, justification: "semapv:ManualMappingCuration" };
     }
-  }
-  if (pair.evidenceStatus === "expert_rejected") {
-    return { predicate: "sssom:NoMatch", justification: "semapv:ManualMappingCuration" };
   }
   if (pair.evidenceStatus === "expert_confirmed") {
     return {
@@ -597,11 +779,7 @@ export function serializeSssomTsv(params: {
     if (pair.itemShape === "cohort_group") {
       const members = parseMembers(pair.sourceMetadata);
       if (members.length > 0) {
-        const { predicate, justification } = sssomPredicateForItem(
-          pair,
-          pairVotes,
-          params.config,
-        );
+        const { predicate, justification } = sssomPredicateForCohortGroup(pair);
         for (const member of members) {
           rows.push({
             subject_id: member.id,
@@ -623,19 +801,21 @@ export function serializeSssomTsv(params: {
       }
     }
 
+    const resolvedObject = resolveSssomObject(pair, pairVotes, params.config);
     const { predicate, justification } = sssomPredicateForItem(
       pair,
       pairVotes,
       params.config,
+      resolvedObject,
     );
     rows.push({
       subject_id: pair.sourceId,
       subject_label: pair.sourceText,
       subject_source: pair.sourceDataset,
       predicate_id: predicate,
-      object_id: pair.targetId ?? "",
-      object_label: pair.targetText ?? "",
-      object_source: pair.targetDataset ?? "",
+      object_id: resolvedObject.objectId,
+      object_label: resolvedObject.objectLabel,
+      object_source: resolvedObject.objectSource,
       mapping_justification: justification,
       confidence: pair.llmConfidence != null ? pair.llmConfidence.toFixed(3) : "",
       author_id: authors,

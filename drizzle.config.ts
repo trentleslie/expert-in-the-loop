@@ -27,5 +27,7 @@ export default defineConfig({
     "skipped_pairs",
     "import_templates",
     "campaign_memberships",
+    "vote_reveals",
+    "campaign_templates",
   ],
 });

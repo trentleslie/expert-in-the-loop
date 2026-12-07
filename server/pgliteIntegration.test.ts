@@ -286,6 +286,13 @@ describe("PGlite storage and verification integration", () => {
         const reveal = await storage.upsertVoteReveal(nextForR1.id, "rater-1", {
           scoreBinary: "no_match",
         });
+        // Repeat reveal must never overwrite the locked initialVote or revealedAt (#8)
+        const repeatReveal = await storage.upsertVoteReveal(nextForR1.id, "rater-1", {
+          scoreBinary: "match",
+        });
+        expect(repeatReveal.initialVote).toEqual({ scoreBinary: "no_match" });
+        expect(repeatReveal.revealedAt.getTime()).toBe(reveal.revealedAt.getTime());
+
         const reloadedReveal = await storage.getVoteReveal(nextForR1.id, "rater-1");
         expect(reloadedReveal?.initialVote).toEqual({ scoreBinary: "no_match" });
         initialVote = reloadedReveal!.initialVote;
@@ -351,6 +358,24 @@ describe("PGlite storage and verification integration", () => {
     expect(stats!.sentinelSummary).toHaveLength(2);
     expect(stats!.sentinelSummary.every((s) => s.totalSentinels === 1)).toBe(true);
     expect(stats!.dawidSkene.raters).toHaveLength(2);
+
+    // #10: Bulk recompute under dawid_skene produces the exact same live pair tiers as castVote
+    const beforeRecompute = await storage.getCampaignResults(campaign.id, { page: 1, limit: 20 });
+    const statusMapBefore = new Map(beforeRecompute.pairs.map((r) => [r.pair.id, r.pair.evidenceStatus]));
+    await storage.recomputeCampaignEvidenceStatus(campaign.id);
+    const afterRecompute = await storage.getCampaignResults(campaign.id, { page: 1, limit: 20 });
+    const statusMapAfter = new Map(afterRecompute.pairs.map((r) => [r.pair.id, r.pair.evidenceStatus]));
+    expect(statusMapAfter).toEqual(statusMapBefore);
+
+    // #7 & #9: hasUserVotedOnPair & masking sentinels in user vote history
+    const raterVotes = await storage.getUserVotes("rater-1");
+    expect(raterVotes.length).toBe(4);
+    expect(await storage.hasUserVotedOnPair(raterVotes[0].pairId, "rater-1")).toBe(true);
+    for (const v of raterVotes) {
+      const sanitized = stripAiFieldsForClient(v.pair, config, "rater-1", v.revealedAiAt != null);
+      expect(sanitized.isSentinel).toBe(false);
+      expect(sanitized.sentinelExpected).toBeNull();
+    }
   });
 
   it("preserves immutable votes during supersession & adjudication, detects non-transitive chains, deprecates pairs, restores archived campaigns, and exports 6 formats", async () => {

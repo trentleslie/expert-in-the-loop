@@ -343,6 +343,12 @@ export async function registerRoutes(
           : typeof req.query?.format === "string"
             ? (req.query.format as BiomapperFormat)
             : undefined;
+      const armHintRaw =
+        typeof req.body?.arm === "string"
+          ? req.body.arm
+          : typeof req.query?.arm === "string"
+            ? req.query.arm
+            : undefined;
 
       if (req.is("application/json")) {
         const body = req.body ?? {};
@@ -356,7 +362,9 @@ export async function registerRoutes(
           Array.isArray(body.links) ||
           Array.isArray(body.groups) ||
           Array.isArray(body.review) ||
-          Array.isArray(body.unresolved);
+          Array.isArray(body.unresolved) ||
+          typeof body.kind === "string" ||
+          (body.arms != null && typeof body.arms === "object" && !Array.isArray(body.arms));
 
         if (!hasKnownPayload) {
           return res.status(400).json({ message: "Request body must contain a non-empty items payload" });
@@ -366,6 +374,7 @@ export async function registerRoutes(
           campaignId,
           defaultPairType: campaign.campaignType,
           formatHint: formatHintRaw,
+          arm: armHintRaw,
         });
 
         if (normalized.invalidIndices.length > 0) {
@@ -405,6 +414,7 @@ export async function registerRoutes(
             campaignId,
             defaultPairType: campaign.campaignType,
             formatHint: formatHintRaw,
+            arm: armHintRaw,
           });
           if (normalized.invalidIndices.length > 0) {
             return res.status(400).json({
@@ -607,8 +617,11 @@ export async function registerRoutes(
         });
       }
 
-      const reveal = await storage.getVoteReveal(pair.id, userId);
       const aiVisibility = config.blinding.aiVisibility;
+      const reveal =
+        aiVisibility === "human_first_reveal"
+          ? await storage.getVoteReveal(pair.id, userId)
+          : undefined;
       const aiRevealed =
         aiVisibility === "always_show"
           ? true
@@ -884,18 +897,21 @@ export async function registerRoutes(
       }
 
       let revealRecord: { initialVote: Record<string, unknown>; revealedAt: Date } | null = null;
-      if (
-        req.method === "POST" &&
-        config.blinding.aiVisibility === "human_first_reveal" &&
-        !pair.isWarmup
-      ) {
+      if (config.blinding.aiVisibility === "human_first_reveal" && !pair.isWarmup) {
         const rev = await storage.getVoteReveal(pairId, userId);
         if (!rev) {
-          return res.status(409).json({
-            message: "Stage 1 judgment must be revealed before submitting the final vote.",
-          });
+          const hasPriorVote =
+            req.method === "PATCH"
+              ? await storage.hasUserVotedOnPair(pairId, userId)
+              : false;
+          if (!hasPriorVote) {
+            return res.status(409).json({
+              message: "Stage 1 judgment must be revealed before submitting a vote.",
+            });
+          }
+        } else {
+          revealRecord = { initialVote: rev.initialVote, revealedAt: rev.revealedAt };
         }
-        revealRecord = { initialVote: rev.initialVote, revealedAt: rev.revealedAt };
       }
 
       const voteData = insertVoteSchema.parse({
@@ -1114,7 +1130,28 @@ export async function registerRoutes(
     try {
       const userId = getRequestAuth(req).userId!;
       const userVotes = await storage.getUserVotes(userId);
-      res.json(userVotes);
+      const uniqueCampaignIds = Array.from(new Set(userVotes.map((v) => v.pair.campaignId)));
+      const configEntries = await Promise.all(
+        uniqueCampaignIds.map(async (cid) => [cid, await storage.getCampaignConfig(cid)] as const),
+      );
+      const configByCampaign = new Map(configEntries);
+      const sanitizedVotes = userVotes.map((v) => {
+        const cfg = configByCampaign.get(v.pair.campaignId);
+        const vis = cfg?.blinding.aiVisibility ?? "always_show";
+        const isRevealed =
+          vis === "always_show"
+            ? true
+            : vis === "blind_ai"
+              ? false
+              : v.revealedAiAt != null;
+        return {
+          ...v,
+          pair: cfg
+            ? stripAiFieldsForClient(v.pair, cfg, userId, isRevealed)
+            : { ...v.pair, isSentinel: false, sentinelExpected: null },
+        };
+      });
+      res.json(sanitizedVotes);
     } catch (error) {
       console.error("Error fetching user votes:", error);
       res.status(500).json({ message: "Failed to fetch vote history" });

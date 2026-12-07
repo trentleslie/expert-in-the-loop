@@ -29,6 +29,7 @@ import {
   exclusionVoteLabel,
   numericVoteLabel,
   partitionVoteLabel,
+  voteLabel,
 } from "@/lib/scoringLabels";
 import {
   assignmentToGroups,
@@ -36,8 +37,19 @@ import {
   partitionGroupLabel,
 } from "@/lib/partitionEdit";
 import { ScoringControls } from "@/components/ScoringControls";
-import type { CampaignConfig, ScoringMode } from "@shared/campaignConfig";
+import {
+  resolveCampaignConfig,
+  type CampaignConfig,
+  type ScoringMode,
+} from "@shared/campaignConfig";
 import { parseMembers } from "@shared/members";
+import type {
+  Vote,
+  Pair,
+  CandidateVotePayload,
+  SssomVoteValue,
+  CertificateVotePayload,
+} from "@shared/schema";
 import {
   ArrowLeft,
   ThumbsUp,
@@ -47,7 +59,6 @@ import {
   ExternalLink,
   AlertCircle,
 } from "lucide-react";
-import type { Vote, Pair } from "@shared/schema";
 
 type VoteWithPair = Vote & { pair: Pair };
 
@@ -104,10 +115,12 @@ function VoteCard({
                 <Badge variant="secondary">{partitionVoteLabel(vote.scorePartition?.groups)}</Badge>
               ) : vote.scoringMode === "exclusion" ? (
                 <Badge variant="secondary">{exclusionVoteLabel(vote.scoreExclusion?.excluded)}</Badge>
-              ) : (
+              ) : vote.scoringMode === "numeric" ? (
                 <Badge variant="secondary">
-                  Score: {vote.scoreNumeric != null ? numericVoteLabel(scoring, vote.scoreNumeric) : "—"}
+                  Score: {vote.scoreNumeric != null ? numericVoteLabel(scoring, vote.scoreNumeric) : "-"}
                 </Badge>
+              ) : (
+                <Badge variant="secondary">{voteLabel(scoring, vote)}</Badge>
               )}
               {campaignName && (
                 <Badge variant="outline" className="text-xs font-normal">
@@ -183,16 +196,19 @@ function VoteCard({
 function EditVoteDialog({
   vote,
   scoring,
+  campaignConfig,
   open,
   onClose,
 }: {
   vote: VoteWithPair | null;
   scoring?: CampaignConfig["scoring"];
+  campaignConfig?: CampaignConfig | null;
   open: boolean;
   onClose: () => void;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const resolvedConfig = campaignConfig ? resolveCampaignConfig(campaignConfig) : null;
   const [scoringMode, setScoringMode] = useState<ScoringMode>(
     vote?.scoringMode || "binary"
   );
@@ -201,6 +217,18 @@ function EditVoteDialog({
   );
   const [scoreNumeric, setScoreNumeric] = useState<number | null>(
     vote?.scoreNumeric ?? null
+  );
+  const [scoreCandidate, setScoreCandidate] = useState<CandidateVotePayload | null>(
+    vote?.scoreCandidate ?? null
+  );
+  const [scoreSssom, setScoreSssom] = useState<SssomVoteValue | null>(
+    vote?.scoreSssom ?? null
+  );
+  const [scoreCertificate, setScoreCertificate] = useState<CertificateVotePayload | null>(
+    vote?.scoreCertificate ?? null
+  );
+  const [reasonCodes, setReasonCodes] = useState<string[]>(
+    vote?.reasonCodes ?? []
   );
   const [reviewerNotes, setReviewerNotes] = useState(vote?.reviewerNotes || "");
   // Shared pair members for both exclusion and partition editing.
@@ -231,6 +259,10 @@ function EditVoteDialog({
       setScoringMode(vote.scoringMode || "binary");
       setScoreBinary(vote.scoreBinary ?? null);
       setScoreNumeric(vote.scoreNumeric ?? null);
+      setScoreCandidate(vote.scoreCandidate ?? null);
+      setScoreSssom(vote.scoreSssom ?? null);
+      setScoreCertificate(vote.scoreCertificate ?? null);
+      setReasonCodes(vote.reasonCodes ?? []);
       setReviewerNotes(vote.reviewerNotes || "");
       setExcluded(vote.scoreExclusion?.excluded ?? []);
       setPartitionAssign(
@@ -248,9 +280,10 @@ function EditVoteDialog({
         scoreNumeric: scoringMode === "numeric" ? scoreNumeric : null,
         scorePartition: scoringMode === "partition" ? { groups: editedPartitionGroups } : null,
         scoreExclusion: scoringMode === "exclusion" ? { excluded: excludedIds } : null,
-        scoreCandidate: scoringMode === "candidate_selection" ? vote.scoreCandidate ?? null : null,
-        scoreSssom: scoringMode === "sssom_relation" ? vote.scoreSssom ?? null : null,
-        scoreCertificate: scoringMode === "certificate_review" ? vote.scoreCertificate ?? null : null,
+        scoreCandidate: scoringMode === "candidate_selection" ? scoreCandidate : null,
+        scoreSssom: scoringMode === "sssom_relation" ? scoreSssom : null,
+        scoreCertificate: scoringMode === "certificate_review" ? scoreCertificate : null,
+        reasonCodes: reasonCodes.length > 0 ? reasonCodes : null,
         reviewerNotes: reviewerNotes || null,
       });
     },
@@ -419,6 +452,44 @@ function EditVoteDialog({
                 Keep members in group A if they measure one concept; assign any distinct concept to another group.
               </p>
             </div>
+          ) : scoringMode === "candidate_selection" ? (
+            <div className="space-y-2">
+              <Label>Candidate Selection</Label>
+              <ScoringControls
+                scoring={scoring?.mode === "candidate_selection" ? scoring : { mode: "candidate_selection" }}
+                candidates={vote.pair.candidates}
+                candidateValue={scoreCandidate}
+                onCandidateSelect={setScoreCandidate}
+                onBinarySelect={() => {}}
+                onNumericSelect={() => {}}
+                onPartitionSelect={() => {}}
+              />
+            </div>
+          ) : scoringMode === "sssom_relation" ? (
+            <div className="space-y-2">
+              <Label>SSSOM Relation</Label>
+              <ScoringControls
+                scoring={scoring?.mode === "sssom_relation" ? scoring : { mode: "sssom_relation", sssom: { exactOnly: false } }}
+                sssomValue={scoreSssom}
+                onSssomSelect={setScoreSssom}
+                onBinarySelect={() => {}}
+                onNumericSelect={() => {}}
+                onPartitionSelect={() => {}}
+              />
+            </div>
+          ) : scoringMode === "certificate_review" ? (
+            <div className="space-y-2">
+              <Label>Certificate Verdict</Label>
+              <ScoringControls
+                scoring={scoring?.mode === "certificate_review" ? scoring : { mode: "certificate_review" }}
+                resolutionCertificate={vote.pair.resolutionCertificate}
+                certificateValue={scoreCertificate}
+                onCertificateSelect={setScoreCertificate}
+                onBinarySelect={() => {}}
+                onNumericSelect={() => {}}
+                onPartitionSelect={() => {}}
+              />
+            </div>
           ) : (
             <div className="space-y-2">
               <Label>Your Score</Label>
@@ -449,6 +520,35 @@ function EditVoteDialog({
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {resolvedConfig?.reasonTaxonomy.enabled && resolvedConfig.reasonTaxonomy.codes.length > 0 && (
+            <div className="space-y-2">
+              <Label>
+                Reason Codes{resolvedConfig.reasonTaxonomy.requireReasonOnReject ? " (required on reject)" : ""}
+              </Label>
+              <div className="flex flex-wrap gap-1.5">
+                {resolvedConfig.reasonTaxonomy.codes.map((rc) => {
+                  const selected = reasonCodes.includes(rc.code);
+                  return (
+                    <Button
+                      key={rc.code}
+                      type="button"
+                      size="sm"
+                      variant={selected ? "default" : "outline"}
+                      onClick={() =>
+                        setReasonCodes((prev) =>
+                          prev.includes(rc.code) ? prev.filter((c) => c !== rc.code) : [...prev, rc.code],
+                        )
+                      }
+                      data-testid={`button-edit-reason-${rc.code}`}
+                    >
+                      {rc.label}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -503,6 +603,13 @@ export default function VoteHistoryPage() {
     const map = new Map<string, CampaignConfig["scoring"]>();
     campaigns?.forEach((c) => {
       if (c.config) map.set(c.id, c.config.scoring);
+    });
+    return map;
+  }, [campaigns]);
+  const configByCampaign = useMemo(() => {
+    const map = new Map<string, CampaignConfig>();
+    campaigns?.forEach((c) => {
+      if (c.config) map.set(c.id, c.config);
     });
     return map;
   }, [campaigns]);
@@ -639,6 +746,7 @@ export default function VoteHistoryPage() {
       <EditVoteDialog
         vote={editingVote}
         scoring={editingVote ? scoringByCampaign.get(editingVote.pair.campaignId) : undefined}
+        campaignConfig={editingVote ? configByCampaign.get(editingVote.pair.campaignId) : undefined}
         open={!!editingVote}
         onClose={() => setEditingVote(null)}
       />

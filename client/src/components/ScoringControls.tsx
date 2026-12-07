@@ -54,8 +54,12 @@ type ScoringControlsProps = {
       onExclusionSubmit?: () => void;
       // BioMapper modes
       candidates?: CandidateOption[] | null;
+      candidateValue?: CandidateVotePayload | null;
       onCandidateSelect?: (payload: CandidateVotePayload) => void;
+      sssomValue?: SssomVoteValue | null;
       onSssomSelect?: (value: SssomVoteValue) => void;
+      resolutionCertificate?: Record<string, unknown> | null;
+      certificateValue?: CertificateVotePayload | null;
       onCertificateSelect?: (payload: CertificateVotePayload) => void;
     }
 );
@@ -365,10 +369,12 @@ function ExclusionControls({
 
 function CandidateSelectionControls({
   candidates,
+  value,
   onSelect,
   isSubmitting,
 }: {
   candidates: CandidateOption[];
+  value?: CandidateVotePayload | null;
   onSelect?: (payload: CandidateVotePayload) => void;
   isSubmitting?: boolean;
 }) {
@@ -376,38 +382,45 @@ function CandidateSelectionControls({
     <div className="space-y-3" data-testid="controls-candidate-selection">
       {candidates.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {candidates.map((cand) => (
-            <Button
-              key={cand.id}
-              type="button"
-              variant="outline"
-              className="h-auto py-2 px-3 justify-between text-left"
-              onClick={() => onSelect?.({ selectedId: cand.id, disposition: "selected" })}
-              disabled={isSubmitting || !onSelect}
-              data-testid={`button-candidate-${cand.id}`}
-            >
-              <span className="truncate font-medium">{cand.label || cand.id}</span>
-              <span className="ml-2 font-mono text-xs text-muted-foreground shrink-0">
-                {cand.id}
-              </span>
-            </Button>
-          ))}
+          {candidates.map((cand) => {
+            const isSelected =
+              value?.disposition === "selected" && value.selectedId === cand.id;
+            return (
+              <Button
+                key={cand.id}
+                type="button"
+                variant={isSelected ? "default" : "outline"}
+                className="h-auto py-2 px-3 justify-between text-left"
+                onClick={() => onSelect?.({ selectedId: cand.id, disposition: "selected" })}
+                disabled={isSubmitting || !onSelect}
+                data-testid={`button-candidate-${cand.id}`}
+              >
+                <span className="truncate font-medium">{cand.label || cand.id}</span>
+                <span className="ml-2 font-mono text-xs opacity-80 shrink-0">
+                  {cand.id}
+                </span>
+              </Button>
+            );
+          })}
         </div>
       )}
       <div className="flex flex-wrap items-center justify-center gap-2">
-        {(["none_match", "mixture", "unmappable", "unsure"] as const).map((disp) => (
-          <Button
-            key={disp}
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => onSelect?.({ selectedId: null, disposition: disp })}
-            disabled={isSubmitting || !onSelect}
-            data-testid={`button-disposition-${disp}`}
-          >
-            {disp.replace("_", " ")}
-          </Button>
-        ))}
+        {(["none_match", "mixture", "unmappable", "unsure"] as const).map((disp) => {
+          const isSelected = value?.disposition === disp;
+          return (
+            <Button
+              key={disp}
+              type="button"
+              variant={isSelected ? "default" : "secondary"}
+              size="sm"
+              onClick={() => onSelect?.({ selectedId: null, disposition: disp })}
+              disabled={isSubmitting || !onSelect}
+              data-testid={`button-disposition-${disp}`}
+            >
+              {disp.replace("_", " ")}
+            </Button>
+          );
+        })}
       </div>
     </div>
   );
@@ -415,10 +428,12 @@ function CandidateSelectionControls({
 
 function SssomRelationControls({
   exactOnly,
+  value,
   onSelect,
   isSubmitting,
 }: {
   exactOnly: boolean;
+  value?: SssomVoteValue | null;
   onSelect?: (value: SssomVoteValue) => void;
   isSubmitting?: boolean;
 }) {
@@ -427,45 +442,80 @@ function SssomRelationControls({
     : SSSOM_VOTE_VALUES;
   return (
     <div className="flex flex-wrap items-center justify-center gap-2" data-testid="controls-sssom-relation">
-      {options.map((rel) => (
-        <Button
-          key={rel}
-          type="button"
-          variant={rel === "exactMatch" ? "default" : "outline"}
-          className="h-10 px-4"
-          onClick={() => onSelect?.(rel)}
-          disabled={isSubmitting || !onSelect}
-          data-testid={`button-sssom-${rel}`}
-        >
-          {rel}
-        </Button>
-      ))}
+      {options.map((rel) => {
+        const isSelected = value != null ? value === rel : rel === "exactMatch";
+        return (
+          <Button
+            key={rel}
+            type="button"
+            variant={value != null ? (isSelected ? "default" : "outline") : rel === "exactMatch" ? "default" : "outline"}
+            className="h-10 px-4"
+            onClick={() => onSelect?.(rel)}
+            disabled={isSubmitting || !onSelect}
+            data-testid={`button-sssom-${rel}`}
+          >
+            {rel}
+          </Button>
+        );
+      })}
     </div>
   );
 }
 
 function CertificateReviewControls({
+  certificate,
+  value,
   onSelect,
   isSubmitting,
 }: {
+  certificate?: Record<string, unknown> | null;
+  value?: CertificateVotePayload | null;
   onSelect?: (payload: CertificateVotePayload) => void;
   isSubmitting?: boolean;
 }) {
+  const entries = certificate ? Object.entries(certificate) : [];
   return (
-    <div className="flex flex-wrap items-center justify-center gap-2" data-testid="controls-certificate-review">
-      {CERTIFICATE_VERDICT_VALUES.map((verdict) => (
-        <Button
-          key={verdict}
-          type="button"
-          variant={verdict === "confirmed" ? "default" : "outline"}
-          className="h-10 px-4"
-          onClick={() => onSelect?.({ verdict })}
-          disabled={isSubmitting || !onSelect}
-          data-testid={`button-certificate-${verdict}`}
-        >
-          {verdict.replace("_", " ")}
-        </Button>
-      ))}
+    <div className="space-y-3" data-testid="controls-certificate-review">
+      <div
+        className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1.5"
+        data-testid="card-resolution-certificate"
+      >
+        <div className="font-semibold text-foreground">Resolution Certificate Evidence</div>
+        {entries.length > 0 ? (
+          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+            {entries.map(([k, v]) => (
+              <div key={k} className="flex items-baseline gap-1.5">
+                <dt className="font-mono text-muted-foreground">{k}:</dt>
+                <dd className="text-foreground break-all">
+                  {typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p className="text-muted-foreground">
+            No certificate payload available yet (may be hidden until Stage 1 commitment in blinded mode).
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {CERTIFICATE_VERDICT_VALUES.map((verdict) => {
+          const isSelected = value?.verdict === verdict;
+          return (
+            <Button
+              key={verdict}
+              type="button"
+              variant={value != null ? (isSelected ? "default" : "outline") : verdict === "confirmed" ? "default" : "outline"}
+              className="h-10 px-4"
+              onClick={() => onSelect?.({ verdict })}
+              disabled={isSubmitting || !onSelect}
+              data-testid={`button-certificate-${verdict}`}
+            >
+              {verdict.replace("_", " ")}
+            </Button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -513,6 +563,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
       return (
         <CandidateSelectionControls
           candidates={handlers.candidates ?? []}
+          value={handlers.candidateValue}
           onSelect={handlers.onCandidateSelect}
           isSubmitting={isSubmitting}
         />
@@ -521,6 +572,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
       return (
         <SssomRelationControls
           exactOnly={scoring.sssom.exactOnly}
+          value={handlers.sssomValue}
           onSelect={handlers.onSssomSelect}
           isSubmitting={isSubmitting}
         />
@@ -528,6 +580,8 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
     case "certificate_review":
       return (
         <CertificateReviewControls
+          certificate={handlers.resolutionCertificate}
+          value={handlers.certificateValue}
           onSelect={handlers.onCertificateSelect}
           isSubmitting={isSubmitting}
         />

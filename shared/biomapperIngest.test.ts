@@ -185,4 +185,108 @@ describe("biomapperIngest", () => {
       }),
     ).toBe("unmapped::A::s1");
   });
+
+  it("normalizes real harmonize_cohorts and harmonize_many report envelopes with kind and arms", () => {
+    const cohortsReport = {
+      schema_version: "1.0",
+      kind: "harmonize_cohorts",
+      entity: "metabolite",
+      labels: { a: "cohort_alpha", b: "cohort_beta" },
+      arms: {
+        names_only: {
+          links: [
+            {
+              a_key: "A_ONLY_1",
+              b_key: "B_ONLY_1",
+              a_name: "Betaine",
+              b_name: "Trimethylglycine",
+              basis: "name_exact",
+            },
+          ],
+          unresolved_rows: {},
+        },
+        identifier: {
+          links: [
+            {
+              a_key: "A_1",
+              b_key: "B_1",
+              a_name: "Synthetic Carnitine",
+              b_name: "D-Carnitine",
+              a_chosen_kg_id: "CHEBI:SYN1",
+              b_chosen_kg_id: "CHEBI:SYN1",
+              basis: "shared_curie",
+              bases: ["shared_curie"],
+              shared_identifiers: ["CHEBI:SYN1"],
+              one_to_one: true,
+            },
+          ],
+          unresolved_rows: {
+            cohort_alpha: [{ key: "A_UNRES", name: "Unknown Peak 404" }],
+            cohort_beta: [],
+          },
+        },
+      },
+    };
+
+    const resCohorts = normalizeBiomapperPayload(cohortsReport, {
+      campaignId: "camp-real-cohorts",
+      defaultPairType: "custom",
+    });
+    expect(resCohorts.format).toBe("harmonize_cohorts");
+    expect(resCohorts.invalidIndices).toEqual([]);
+    expect(resCohorts.pairs).toHaveLength(2);
+    expect(resCohorts.pairs[0].sourceDataset).toBe("cohort_alpha");
+    expect(resCohorts.pairs[0].targetDataset).toBe("cohort_beta");
+    expect(resCohorts.pairs[0].sourceId).toBe("A_1");
+    expect(resCohorts.pairs[0].targetId).toBe("B_1");
+    expect(resCohorts.pairs[0].itemShape).toBe("pair");
+    expect(resCohorts.pairs[1].sourceId).toBe("A_UNRES");
+    expect(resCohorts.pairs[1].targetId).toBeNull();
+    expect(resCohorts.pairs[1].itemShape).toBe("unmapped");
+
+    const resNamesOnly = normalizeBiomapperPayload(cohortsReport, {
+      campaignId: "camp-real-cohorts",
+      defaultPairType: "custom",
+      arm: "names_only",
+    });
+    expect(resNamesOnly.pairs).toHaveLength(1);
+    expect(resNamesOnly.pairs[0].sourceId).toBe("A_ONLY_1");
+
+    const manyReport = {
+      schema_version: "1.0",
+      kind: "harmonize_many",
+      entity: "metabolite",
+      labels: ["alpha", "beta", "gamma"],
+      arms: {
+        identifier: {
+          arm: "identifier",
+          groups: [
+            {
+              node: "CHEBI:SYN_GRP_1",
+              cohorts: ["alpha", "beta", "gamma"],
+              n_cohorts: 3,
+              clean: false,
+              multiplicity: true,
+              broad: false,
+              members: [
+                { cohort: "alpha", key: "K1", name: "Metabolite X1", broad: false },
+                { cohort: "beta", key: "K2", name: "Metabolite X2", broad: false },
+                { cohort: "gamma", key: "K3", name: "Metabolite X3", broad: false },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    const resMany = normalizeBiomapperPayload(manyReport, {
+      campaignId: "camp-real-many",
+      defaultPairType: "custom",
+    });
+    expect(resMany.format).toBe("harmonize_many");
+    expect(resMany.pairs).toHaveLength(1);
+    expect(resMany.pairs[0].sourceId).toBe("CHEBI:SYN_GRP_1");
+    expect(resMany.pairs[0].itemShape).toBe("cohort_group");
+    expect(parseMembers(resMany.pairs[0].sourceMetadata)).toHaveLength(3);
+  });
 });

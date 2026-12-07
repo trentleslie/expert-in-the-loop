@@ -50,6 +50,10 @@ export type ExportRow = {
   over_merge_votes: number;
   partition_groupings: string;
   excluded_members: string;
+  candidate_selections: string;
+  winning_candidate: string;
+  sssom_relations: string;
+  certificate_verdicts: string;
   reason_codes: string;
   positive_rate: string;
   mean_score: string;
@@ -61,10 +65,49 @@ export function buildExportRows(exportData: ExportItem[]): ExportRow[] {
   return exportData
     .filter((item) => !item.pair.isWarmup && !item.pair.isSentinel)
     .map((item) => {
-      const positive = item.votes.filter((v) => v.scoreBinary === "match").length;
-      const negative = item.votes.filter((v) => v.scoreBinary === "no_match").length;
-      const unsure = item.votes.filter((v) => v.scoreBinary === "unsure").length;
-      const binaryTotal = positive + negative + unsure;
+      let positive = 0;
+      let negative = 0;
+      let unsure = 0;
+      const candidateCounts = new Map<string, number>();
+
+      for (const v of item.votes) {
+        if (v.scoreBinary != null) {
+          if (v.scoreBinary === "match") positive += 1;
+          else if (v.scoreBinary === "no_match") negative += 1;
+          else if (v.scoreBinary === "unsure") unsure += 1;
+        } else if (v.scoreCandidate != null) {
+          if (v.scoreCandidate.disposition === "selected") {
+            positive += 1;
+            if (v.scoreCandidate.selectedId) {
+              candidateCounts.set(
+                v.scoreCandidate.selectedId,
+                (candidateCounts.get(v.scoreCandidate.selectedId) ?? 0) + 1,
+              );
+            }
+          } else if (v.scoreCandidate.disposition === "unsure") {
+            unsure += 1;
+          } else {
+            negative += 1;
+          }
+        } else if (v.scoreSssom != null) {
+          if (v.scoreSssom === "no_match") negative += 1;
+          else if (v.scoreSssom === "unsure") unsure += 1;
+          else positive += 1;
+        } else if (v.scoreCertificate != null) {
+          if (
+            v.scoreCertificate.verdict === "confirmed" ||
+            v.scoreCertificate.verdict === "correct_refusal"
+          ) {
+            positive += 1;
+          } else if (v.scoreCertificate.verdict === "unsure") {
+            unsure += 1;
+          } else {
+            negative += 1;
+          }
+        }
+      }
+
+      const nominalTotal = positive + negative + unsure;
       const numericScores = item.votes
         .map((v) => v.scoreNumeric)
         .filter((s): s is number => s != null);
@@ -82,6 +125,26 @@ export function buildExportRows(exportData: ExportItem[]): ExportRow[] {
           v.scoreCertificate?.verdict === "wrong_node" ||
           v.scoreCertificate?.verdict === "missing_evidence",
       ).length;
+
+      const adjPayload =
+        item.pair.adjudicationPayload &&
+        typeof item.pair.adjudicationPayload === "object" &&
+        !Array.isArray(item.pair.adjudicationPayload)
+          ? (item.pair.adjudicationPayload as Record<string, unknown>)
+          : null;
+      const adjCandidate = adjPayload
+        ? [adjPayload.selectedId, adjPayload.targetId, adjPayload.suggestedId].find(
+            (x): x is string => typeof x === "string" && x.trim() !== "",
+          )
+        : undefined;
+      const modalCandidate = Array.from(candidateCounts.entries()).sort(
+        (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+      )[0]?.[0];
+      const winningCandidate =
+        item.pair.adjudicationStatus === "adjudicated_rejected" ||
+        item.pair.evidenceStatus === "expert_rejected"
+          ? ""
+          : adjCandidate?.trim() ?? modalCandidate ?? "";
 
       const reasonCodes = Array.from(
         new Set(
@@ -118,8 +181,29 @@ export function buildExportRows(exportData: ExportItem[]): ExportRow[] {
           .filter((v) => v.scoreExclusion != null && v.scoreExclusion.excluded.length > 0)
           .map((v) => JSON.stringify(v.scoreExclusion!.excluded))
           .join(" | "),
+        candidate_selections: item.votes
+          .filter((v) => v.scoreCandidate != null)
+          .map((v) =>
+            v.scoreCandidate!.disposition === "selected" && v.scoreCandidate!.selectedId
+              ? v.scoreCandidate!.selectedId
+              : v.scoreCandidate!.disposition,
+          )
+          .join(" | "),
+        winning_candidate: winningCandidate,
+        sssom_relations: item.votes
+          .filter((v) => v.scoreSssom != null)
+          .map((v) => v.scoreSssom!)
+          .join(" | "),
+        certificate_verdicts: item.votes
+          .filter((v) => v.scoreCertificate != null)
+          .map((v) =>
+            v.scoreCertificate!.suggestedId
+              ? `${v.scoreCertificate!.verdict}:${v.scoreCertificate!.suggestedId}`
+              : v.scoreCertificate!.verdict,
+          )
+          .join(" | "),
         reason_codes: reasonCodes,
-        positive_rate: binaryTotal > 0 ? (positive / binaryTotal).toFixed(3) : "",
+        positive_rate: nominalTotal > 0 ? (positive / nominalTotal).toFixed(3) : "",
         mean_score: numericScores.length
           ? (numericScores.reduce((a, b) => a + b, 0) / numericScores.length).toFixed(3)
           : "",

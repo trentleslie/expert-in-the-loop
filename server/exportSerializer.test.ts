@@ -65,7 +65,9 @@ const CANONICAL_FIELDS = [
   "evidence_status", "adjudication_status", "resolution_layer", "llm_confidence", "llm_model",
   "active_vote_count", "total_vote_count",
   "positive_votes", "negative_votes", "unsure_votes",
-  "coherent_votes", "over_merge_votes", "partition_groupings", "excluded_members", "reason_codes",
+  "coherent_votes", "over_merge_votes", "partition_groupings", "excluded_members",
+  "candidate_selections", "winning_candidate", "sssom_relations", "certificate_verdicts",
+  "reason_codes",
   "positive_rate", "mean_score", "expert_selections", "reviewer_notes",
 ];
 
@@ -245,5 +247,59 @@ describe("format allowlist + helpers", () => {
     expect(exportContentType("html")).toContain("text/html");
     expect(exportContentType("md")).toContain("text/markdown");
     expect(exportContentType("json")).toBe("application/json");
+  });
+
+  it("includes candidate_selections, winning_candidate, sssom_relations, and certificate_verdicts in shared export rows", () => {
+    const rows = buildExportRows([
+      item({
+        pair: pair({ id: "c1", evidenceStatus: "expert_confirmed" }),
+        votes: [
+          vote(null, {
+            scoringMode: "candidate_selection",
+            scoreCandidate: { selectedId: "CHEBI:B", disposition: "selected" },
+          }),
+          vote(null, {
+            scoringMode: "candidate_selection",
+            scoreCandidate: { selectedId: "CHEBI:B", disposition: "selected" },
+          }),
+        ],
+      }),
+      item({
+        pair: pair({ id: "s1", evidenceStatus: "expert_confirmed" }),
+        votes: [
+          vote(null, { scoringMode: "sssom_relation", scoreSssom: "closeMatch" }),
+          vote(null, { scoringMode: "sssom_relation", scoreSssom: "no_match" }),
+        ],
+      }),
+      item({
+        pair: pair({ id: "cert1", evidenceStatus: "expert_rejected" }),
+        votes: [
+          vote(null, {
+            scoringMode: "certificate_review",
+            scoreCertificate: { verdict: "wrong_node", suggestedId: "CHEBI:ALT" },
+          }),
+        ],
+      }),
+    ]);
+
+    expect(rows[0]).toMatchObject({
+      candidate_selections: "CHEBI:B | CHEBI:B",
+      winning_candidate: "CHEBI:B",
+      positive_votes: 2,
+      negative_votes: 0,
+      positive_rate: "1.000",
+    });
+    expect(rows[1]).toMatchObject({
+      sssom_relations: "closeMatch | no_match",
+      positive_votes: 1,
+      negative_votes: 1,
+      positive_rate: "0.500",
+    });
+    expect(rows[2]).toMatchObject({
+      certificate_verdicts: "wrong_node:CHEBI:ALT",
+      positive_votes: 0,
+      negative_votes: 1,
+      over_merge_votes: 1,
+    });
   });
 });

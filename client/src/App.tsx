@@ -178,14 +178,14 @@ function Router() {
 
 function App() {
   return (
-    <AppAuthProvider>
-      <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={queryClient}>
+      <AppAuthProvider>
         <TooltipProvider>
           <Router />
           <Toaster />
         </TooltipProvider>
-      </QueryClientProvider>
-    </AppAuthProvider>
+      </AppAuthProvider>
+    </QueryClientProvider>
   );
 }
 

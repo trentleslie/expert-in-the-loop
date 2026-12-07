@@ -326,7 +326,24 @@ function normalizeHarmonizeCohortsRow(
 ): NormalizedIngestPair | null {
   const sourceMetaBase =
     parseJsonMaybe<Record<string, unknown>>(row.source_metadata ?? row.sourceMetadata) ?? {};
-  for (const k of ["arm", "basis", "detail", "queue", "cohort_status"]) {
+  for (const k of [
+    "arm",
+    "basis",
+    "detail",
+    "queue",
+    "cohort_status",
+    "a_chosen_kg_id",
+    "b_chosen_kg_id",
+    "bases",
+    "shared_identifiers",
+    "a_partners",
+    "b_partners",
+    "one_to_one",
+    "ambiguous",
+    "needs_review",
+    "mixture",
+    "name_only",
+  ]) {
     if (row[k] !== undefined && row[k] !== null) {
       sourceMetaBase[k] = row[k];
     }
@@ -368,24 +385,26 @@ function normalizeHarmonizeCohortsRow(
     return attachWarmupAndSentinel(pair, row);
   }
 
-  // Columns format (source_* / target_* or left_* / right_* or <cohort>_key)
+  // Columns format (source_* / target_* or left_* / right_* or a_*/b_* or <cohort>_key)
   const members = extractCohortMembers(row);
-  const srcText =
-    asNonEmptyString(row.source_text ?? row.sourceText ?? row.left_name) ??
-    (members[0]?.text ?? null);
   const srcId =
-    asNonEmptyString(row.source_id ?? row.sourceId ?? row.left_key) ??
+    asNonEmptyString(row.source_id ?? row.sourceId ?? row.left_key ?? row.a_key) ??
     (members[0]?.id ?? null);
+  const srcText =
+    asNonEmptyString(row.source_text ?? row.sourceText ?? row.left_name ?? row.a_name) ??
+    (members[0]?.text ?? null) ??
+    srcId;
   if (!srcText || !srcId) return null;
 
   const srcDataset =
     asNonEmptyString(row.source_dataset ?? row.sourceDataset ?? row.left_cohort) ?? "harmonize_cohorts";
-  const tgtText =
-    asNonEmptyString(row.target_text ?? row.targetText ?? row.right_name) ??
-    (members[1]?.text ?? null);
   const tgtId =
-    asNonEmptyString(row.target_id ?? row.targetId ?? row.right_key) ??
+    asNonEmptyString(row.target_id ?? row.targetId ?? row.right_key ?? row.b_key) ??
     (members[1]?.id ?? null);
+  const tgtText =
+    asNonEmptyString(row.target_text ?? row.targetText ?? row.right_name ?? row.b_name) ??
+    (members[1]?.text ?? null) ??
+    tgtId;
   const tgtDataset =
     tgtText && tgtId
       ? asNonEmptyString(row.target_dataset ?? row.targetDataset ?? row.right_cohort) ?? "harmonize_cohorts"
@@ -423,11 +442,11 @@ function normalizeHarmonizeManyRow(
   const members = extractCohortMembers(row);
   const sourceText =
     asNonEmptyString(row.concept_label ?? row.source_text ?? row.sourceText ?? row.label) ??
-    (members.length > 0 ? members.map((m) => m.text).join(" | ") : null);
+    (members.length > 0 ? members.map((m) => m.text).join(" | ") : asNonEmptyString(row.node));
   if (!sourceText) return null;
 
   const sourceId =
-    asNonEmptyString(row.group_id ?? row.source_id ?? row.sourceId ?? row.concept_id) ??
+    asNonEmptyString(row.group_id ?? row.source_id ?? row.sourceId ?? row.concept_id ?? row.node) ??
     (members.length > 0 ? members.map((m) => m.id).join("+") : sourceText);
   const sourceDataset =
     asNonEmptyString(row.source_dataset ?? row.sourceDataset) ?? "harmonize_many";
@@ -438,7 +457,19 @@ function normalizeHarmonizeManyRow(
     ...existingMeta,
     members,
   };
-  for (const k of ["arm", "basis", "detail", "concept_label"]) {
+  for (const k of [
+    "arm",
+    "basis",
+    "detail",
+    "concept_label",
+    "node",
+    "cohorts",
+    "n_cohorts",
+    "rows_per_cohort",
+    "clean",
+    "multiplicity",
+    "broad",
+  ]) {
     if (row[k] !== undefined && row[k] !== null) {
       sourceMetadata[k] = row[k];
     }
@@ -529,12 +560,45 @@ function normalizeGenericOrEitlRow(
   return attachWarmupAndSentinel(pair, row);
 }
 
+function selectReportArm(
+  arms: Record<string, unknown>,
+  preferredArm?: string,
+): { armName: string; arm: Record<string, unknown> } | null {
+  const order = [
+    ...(preferredArm ? [preferredArm] : []),
+    "identifier",
+    "names_only",
+    ...Object.keys(arms),
+  ];
+  for (const armName of order) {
+    const val = arms[armName];
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      return { armName, arm: val as Record<string, unknown> };
+    }
+  }
+  return null;
+}
+
 /**
  * Inspect a parsed JSON payload or array of row records and identify its BioMapper format.
  */
 export function detectBiomapperFormat(input: unknown): BiomapperFormat {
   if (input && typeof input === "object" && !Array.isArray(input)) {
     const obj = input as Record<string, unknown>;
+    if (obj.kind === "harmonize_cohorts") return "harmonize_cohorts";
+    if (obj.kind === "harmonize_many") return "harmonize_many";
+    if (obj.arms && typeof obj.arms === "object" && !Array.isArray(obj.arms)) {
+      const selected = selectReportArm(obj.arms as Record<string, unknown>);
+      if (selected) {
+        if (Array.isArray(selected.arm.groups)) return "harmonize_many";
+        if (
+          Array.isArray(selected.arm.links) ||
+          (selected.arm.unresolved_rows != null && typeof selected.arm.unresolved_rows === "object")
+        ) {
+          return "harmonize_cohorts";
+        }
+      }
+    }
     if (Array.isArray(obj.results) || Array.isArray(obj.entities) || Array.isArray(obj.mappings)) {
       return "biomapper_entity";
     }
@@ -587,26 +651,98 @@ export function detectBiomapperFormat(input: unknown): BiomapperFormat {
   return "generic";
 }
 
-function collectRawRows(input: unknown, format: BiomapperFormat): Record<string, unknown>[] {
+function collectRawRows(
+  input: unknown,
+  format: BiomapperFormat,
+  preferredArm?: string,
+): Record<string, unknown>[] {
   if (Array.isArray(input)) {
     return input.filter((r): r is Record<string, unknown> => r != null && typeof r === "object");
   }
   if (!input || typeof input !== "object") return [];
   const obj = input as Record<string, unknown>;
+  const reportEntity = asNonEmptyString(obj.entity);
 
   if (format === "biomapper_entity") {
     const arr = obj.results ?? obj.entities ?? obj.mappings ?? obj.pairs;
-    if (Array.isArray(arr)) return collectRawRows(arr, format);
+    if (Array.isArray(arr)) return collectRawRows(arr, format, preferredArm);
   }
   if (format === "biomapper_ui_eitl") {
     const arr = obj.eitl_pairs ?? obj.pairs;
-    if (Array.isArray(arr)) return collectRawRows(arr, format);
+    if (Array.isArray(arr)) return collectRawRows(arr, format, preferredArm);
   }
   if (format === "harmonize_many") {
+    if (obj.arms && typeof obj.arms === "object" && !Array.isArray(obj.arms)) {
+      const selected = selectReportArm(obj.arms as Record<string, unknown>, preferredArm);
+      if (selected && Array.isArray(selected.arm.groups)) {
+        return selected.arm.groups
+          .filter((g): g is Record<string, unknown> => g != null && typeof g === "object")
+          .map((g) => ({
+            arm: selected.armName,
+            ...(reportEntity ? { pair_type: reportEntity } : {}),
+            ...g,
+          }));
+      }
+    }
     const arr = obj.groups ?? obj.pairs;
-    if (Array.isArray(arr)) return collectRawRows(arr, format);
+    if (Array.isArray(arr)) return collectRawRows(arr, format, preferredArm);
   }
   if (format === "harmonize_cohorts") {
+    if (obj.arms && typeof obj.arms === "object" && !Array.isArray(obj.arms)) {
+      const selected = selectReportArm(obj.arms as Record<string, unknown>, preferredArm);
+      if (selected) {
+        const merged: Record<string, unknown>[] = [];
+        const labels =
+          obj.labels && typeof obj.labels === "object" && !Array.isArray(obj.labels)
+            ? (obj.labels as Record<string, unknown>)
+            : null;
+        const leftCohort = labels ? asNonEmptyString(labels.a) : null;
+        const rightCohort = labels ? asNonEmptyString(labels.b) : null;
+        if (Array.isArray(selected.arm.links)) {
+          for (const item of selected.arm.links) {
+            if (item && typeof item === "object") {
+              merged.push({
+                arm: selected.armName,
+                queue: "links",
+                ...(reportEntity ? { pair_type: reportEntity } : {}),
+                ...(leftCohort ? { left_cohort: leftCohort } : {}),
+                ...(rightCohort ? { right_cohort: rightCohort } : {}),
+                ...(item as Record<string, unknown>),
+              });
+            }
+          }
+        }
+        if (
+          selected.arm.unresolved_rows &&
+          typeof selected.arm.unresolved_rows === "object" &&
+          !Array.isArray(selected.arm.unresolved_rows)
+        ) {
+          for (const [cohortLabel, list] of Object.entries(
+            selected.arm.unresolved_rows as Record<string, unknown>,
+          )) {
+            if (!Array.isArray(list)) continue;
+            for (const entry of list) {
+              if (!entry || typeof entry !== "object") continue;
+              const rec = entry as Record<string, unknown>;
+              const key = asNonEmptyString(rec.key ?? rec.id ?? rec.source_id);
+              if (!key) continue;
+              const name = asNonEmptyString(rec.name ?? rec.text ?? rec.label) ?? key;
+              merged.push({
+                arm: selected.armName,
+                queue: "unresolved",
+                ...(reportEntity ? { pair_type: reportEntity } : {}),
+                left_cohort: cohortLabel,
+                left_key: key,
+                left_name: name,
+                basis: "unresolved",
+              });
+            }
+          }
+        }
+        if (merged.length > 0) return merged;
+      }
+    }
+
     const merged: Record<string, unknown>[] = [];
     for (const [bucket, queue] of [
       ["links", "links"],
@@ -626,7 +762,7 @@ function collectRawRows(input: unknown, format: BiomapperFormat): Record<string,
     if (merged.length > 0) return merged;
   }
 
-  if (Array.isArray(obj.pairs)) return collectRawRows(obj.pairs, format);
+  if (Array.isArray(obj.pairs)) return collectRawRows(obj.pairs, format, preferredArm);
   return [];
 }
 
@@ -639,6 +775,7 @@ export function normalizeBiomapperPayload(
     campaignId: string;
     defaultPairType: string;
     formatHint?: BiomapperFormat;
+    arm?: string;
   },
 ): {
   format: BiomapperFormat;
@@ -646,7 +783,7 @@ export function normalizeBiomapperPayload(
   invalidIndices: number[];
 } {
   const format = options.formatHint ?? detectBiomapperFormat(input);
-  const rawRows = collectRawRows(input, format);
+  const rawRows = collectRawRows(input, format, options.arm);
   const pairs: NormalizedIngestPair[] = [];
   const invalidIndices: number[] = [];
 

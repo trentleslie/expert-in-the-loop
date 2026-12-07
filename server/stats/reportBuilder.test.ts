@@ -211,4 +211,130 @@ describe("reportBuilder & SSSOM serializer", () => {
     expect(sssom).not.toContain("src_warm");
     expect(sssom).not.toContain("src_sent");
   });
+
+  it("checks sufficiently reviewed items for studyPlan, resolves winning candidate, respects owner adjudication in SSSOM, and keeps cohort groups distinct from unmapped", () => {
+    const baseCfg: CampaignConfig = {
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      studyPlan: {
+        targetRaters: 2,
+        expectedAgreement: 0.8,
+        expectedPrevalence: 0.5,
+        desiredCiWidth: 0.5,
+      },
+    };
+    const p1 = makePair("r1", { evidenceStatus: "expert_confirmed" });
+    const p2 = makePair("r2", { evidenceStatus: "unreviewed" });
+    const pDep = makePair("dep", { evidenceStatus: "deprecated" });
+    // Only p1 has >= 2 distinct raters; p2 has 0, pDep is deprecated
+    const report = buildVerificationReportBundle({
+      campaign: makeCampaign(baseCfg),
+      config: baseCfg,
+      pairs: [p1, p2, pDep],
+      activeVotes: [
+        makeVote("r1", "u1", { scoreBinary: "match" }),
+        makeVote("r1", "u2", { scoreBinary: "match" }),
+      ],
+      reveals: [],
+      usersById: new Map(),
+    });
+    expect(report.studyPlanCheck?.observedItems).toBe(1);
+    expect(report.studyPlanCheck?.targetMet).toBe(false);
+
+    // #12: winning candidate B overrides imported target A
+    const candPair = makePair("cand1", {
+      itemShape: "single_entity",
+      targetId: "CHEBI:A",
+      targetText: "Candidate A",
+      targetDataset: "CHEBI",
+      candidates: [
+        { id: "CHEBI:A", label: "Candidate A", dataset: "CHEBI", score: 0.9 },
+        { id: "LIPIDMAPS:B", label: "Candidate B", dataset: "LIPIDMAPS", score: 0.85 },
+      ],
+      evidenceStatus: "expert_confirmed",
+    });
+    const candSssom = serializeSssomTsv({
+      campaignName: "Candidate SSSOM",
+      campaignId: "camp-cand",
+      config: { ...DEFAULT_CAMPAIGN_CONFIG, scoring: { mode: "candidate_selection" } },
+      items: [
+        {
+          pair: candPair,
+          votes: [
+            makeVote("cand1", "u1", {
+              scoringMode: "candidate_selection",
+              scoreBinary: null,
+              scoreCandidate: { selectedId: "LIPIDMAPS:B", disposition: "selected" },
+            }),
+            makeVote("cand1", "u2", {
+              scoringMode: "candidate_selection",
+              scoreBinary: null,
+              scoreCandidate: { selectedId: "LIPIDMAPS:B", disposition: "selected" },
+            }),
+          ],
+          positiveRate: 1,
+        },
+      ],
+    });
+    expect(candSssom).toContain("LIPIDMAPS:B\tCandidate B\tLIPIDMAPS");
+    expect(candSssom).not.toContain("CHEBI:A");
+
+    // #13: owner adjudicated_rejected overrides raw exactMatch SSSOM votes
+    const adjRejPair = makePair("adj1", {
+      adjudicationStatus: "adjudicated_rejected",
+      evidenceStatus: "expert_rejected",
+    });
+    const adjSssom = serializeSssomTsv({
+      campaignName: "SSSOM Adj",
+      campaignId: "camp-adj",
+      config: {
+        ...DEFAULT_CAMPAIGN_CONFIG,
+        scoring: { mode: "sssom_relation", sssom: { exactOnly: false } },
+      },
+      items: [
+        {
+          pair: adjRejPair,
+          votes: [
+            makeVote("adj1", "u1", {
+              scoringMode: "sssom_relation",
+              scoreBinary: null,
+              scoreSssom: "exactMatch",
+            }),
+            makeVote("adj1", "u2", {
+              scoringMode: "sssom_relation",
+              scoreBinary: null,
+              scoreSssom: "exactMatch",
+            }),
+          ],
+          positiveRate: 1,
+        },
+      ],
+    });
+    expect(adjSssom).toContain("sssom:NoMatch\t");
+    expect(adjSssom).not.toContain("skos:exactMatch");
+
+    // #14: confirmed cohort_group exports skos:exactMatch instead of semapv:Unmapped
+    const grpPair = makePair("grp1", {
+      itemShape: "cohort_group",
+      sourceId: "CHEBI:GRP1",
+      sourceText: "Coherent Group",
+      targetId: null,
+      targetText: null,
+      targetDataset: null,
+      sourceMetadata: {
+        members: [
+          { id: "c1:k1", text: "[c1] Member One" },
+          { id: "c2:k2", text: "[c2] Member Two" },
+        ],
+      },
+      evidenceStatus: "expert_confirmed",
+    });
+    const grpSssom = serializeSssomTsv({
+      campaignName: "Group SSSOM",
+      campaignId: "camp-grp",
+      config: { ...DEFAULT_CAMPAIGN_CONFIG, scoring: { mode: "partition", partition: { maxGroups: 8 } } },
+      items: [{ pair: grpPair, votes: [], positiveRate: 1 }],
+    });
+    expect(grpSssom).toContain("c1:k1\t[c1] Member One\tMetaboSynth\tskos:exactMatch\tCHEBI:GRP1");
+    expect(grpSssom).not.toContain("semapv:Unmapped");
+  });
 });
