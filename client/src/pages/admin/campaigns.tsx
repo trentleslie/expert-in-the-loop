@@ -60,10 +60,14 @@ import {
   CheckCircle2,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  RotateCcw,
 } from "lucide-react";
 import type { Campaign, CampaignWithStats } from "@shared/schema";
 import { MembersDialog } from "@/components/MembersDialog";
 import { CampaignConfigEditor } from "@/components/CampaignConfigEditor";
+import { CampaignSetupWizard } from "@/components/competition/CampaignSetupWizard";
 import { DEFAULT_CAMPAIGN_CONFIG, campaignConfigSchema, type CampaignConfig } from "@shared/campaignConfig";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -853,44 +857,68 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
         </div>
 
         <div className="flex items-center gap-2 pt-2 flex-wrap">
+          {campaign.status === "archived" ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5 border-[#005B33]/40 text-[#005B33] hover:bg-[#005B33]/5"
+              onClick={() => updateStatusMutation.mutate("active")}
+              disabled={updateStatusMutation.isPending}
+              data-testid={`button-restore-card-${campaign.id}`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restore to Active
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              asChild
+              data-testid={`button-upload-pairs-${campaign.id}`}
+            >
+              <Link href={`/admin/campaigns/${campaign.id}/upload`}>
+                <Upload className="w-3.5 h-3.5" />
+                Upload
+              </Link>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
-            className="gap-2"
+            className="gap-1.5"
             asChild
-            data-testid={`button-upload-pairs-${campaign.id}`}
+            data-testid={`button-browse-${campaign.id}`}
           >
-            <Link href={`/admin/campaigns/${campaign.id}/upload`}>
-              <Upload className="w-4 h-4" />
-              Upload Pairs
+            <Link href={`/campaigns/${campaign.id}/results`}>
+              <Search className="w-3.5 h-3.5" />
+              Results
             </Link>
           </Button>
-          {campaign.totalPairs > 0 && (
-            <>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                asChild
-                data-testid={`button-browse-${campaign.id}`}
-              >
-                <Link href={`/admin/campaigns/${campaign.id}/results`}>
-                  <Search className="w-4 h-4" />
-                  Browse
-                </Link>
-              </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                onClick={handleExport}
-                data-testid={`button-export-${campaign.id}`}
-              >
-                <Download className="w-4 h-4" />
-                Export
-              </Button>
-            </>
-          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 border-[#113682]/30 text-[#113682]"
+            asChild
+            data-testid={`button-report-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/report`}>
+              <FileBarChart2 className="w-3.5 h-3.5" />
+              Report
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-adjudicate-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+              <Scale className="w-3.5 h-3.5" />
+              Adjudicate
+            </Link>
+          </Button>
         </div>
       </CardContent>
       <EditConfigDialog
@@ -948,7 +976,7 @@ export default function AdminCampaigns() {
               Create, manage, and monitor validation campaigns
             </p>
           </div>
-          <CreateCampaignDialog onSuccess={handleRefresh} />
+          <CampaignSetupWizard onSuccess={handleRefresh} />
         </div>
 
         {isLoading ? (
@@ -1039,7 +1067,7 @@ export default function AdminCampaigns() {
                   <p className="text-sm text-muted-foreground text-center max-w-sm mb-4">
                     Create your first campaign to start collecting expert feedback on mappings.
                   </p>
-                  <CreateCampaignDialog onSuccess={handleRefresh} />
+                  <CampaignSetupWizard onSuccess={handleRefresh} triggerLabel="Launch Setup Wizard" />
                 </CardContent>
               </Card>
             ) : null}

@@ -103,6 +103,12 @@ function Router() {
         </AppProtectedRoute>
       </Route>
 
+      <Route path="/campaigns/:id/review">
+        <AppProtectedRoute>
+          <ReviewPage />
+        </AppProtectedRoute>
+      </Route>
+
       <Route path="/review/:id">
         <AppProtectedRoute>
           <ReviewPage />
@@ -116,6 +122,12 @@ function Router() {
       </Route>
 
       <Route path="/vote-history">
+        <AppProtectedRoute>
+          <VoteHistoryPage />
+        </AppProtectedRoute>
+      </Route>
+
+      <Route path="/history">
         <AppProtectedRoute>
           <VoteHistoryPage />
         </AppProtectedRoute>

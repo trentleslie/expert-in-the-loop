@@ -20,6 +20,9 @@ import {
   MoreVertical,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  Table2,
 } from "lucide-react";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
@@ -229,7 +232,7 @@ function CampaignCard({
 
         <Link href={`/review/${campaign.id}`}>
           <Button
-            className="w-full gap-2"
+            className="w-full gap-2 bg-[#113682] hover:bg-[#0d2b69] text-white"
             disabled={campaign.status !== "active"}
             data-testid={`button-review-campaign-${campaign.id}`}
           >
@@ -237,6 +240,47 @@ function CampaignCard({
             <ArrowRight className="w-4 h-4" />
           </Button>
         </Link>
+
+        {canManage && (
+          <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-border">
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs gap-1 px-2 text-[#0B152D]"
+              data-testid={`link-home-results-${campaign.id}`}
+            >
+              <Link href={`/campaigns/${campaign.id}/results`}>
+                <Table2 className="w-3.5 h-3.5 text-[#113682]" />
+                Results
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs gap-1 px-2 text-[#113682] font-medium"
+              data-testid={`link-home-report-${campaign.id}`}
+            >
+              <Link href={`/campaigns/${campaign.id}/report`}>
+                <FileBarChart2 className="w-3.5 h-3.5" />
+                Report
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs gap-1 px-2 text-[#0B152D]"
+              data-testid={`link-home-adjudicate-${campaign.id}`}
+            >
+              <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+                <Scale className="w-3.5 h-3.5 text-[#113682]" />
+                Adjudicate
+              </Link>
+            </Button>
+          </div>
+        )}
       </CardContent>
       {canManage && (
         <MembersDialog
@@ -425,7 +469,7 @@ export default function HomePage() {
                   <p className="text-sm text-muted-foreground text-center max-w-sm">
                     {isAdmin
                       ? "Create a campaign from Manage Campaigns, then share its link to invite reviewers."
-                      : "Open a campaign link shared by an owner to join it — your campaigns will show up here."}
+                      : "Open a campaign link shared by an owner to join it. Your campaigns will show up here."}
                   </p>
                 </CardContent>
               </Card>

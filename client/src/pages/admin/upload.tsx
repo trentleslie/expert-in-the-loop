@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import type { Campaign, ImportTemplate } from "@shared/schema";
 import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
+import { canDirectUploadTabular } from "@/lib/competitionHelpers";
 import {
   ColumnMapper,
   type ColumnMappings,
@@ -313,13 +314,21 @@ function FileUploadStep({
   file,
   parsedData,
   delimiter,
+  detectedSchemaLabel,
+  canDirectImport,
+  importing,
   onFileChange,
+  onDirectImport,
   onNext,
 }: {
   file: File | null;
   parsedData: ParsedData | null;
   delimiter: "," | "\t";
+  detectedSchemaLabel: string | null;
+  canDirectImport: boolean;
+  importing: boolean;
   onFileChange: (file: File | null) => void;
+  onDirectImport: () => void;
   onNext: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -409,15 +418,51 @@ function FileUploadStep({
         </div>
       )}
 
+      {/* Auto-detected fast-track banner + actions */}
+      {file && parsedData && parsedData.rows.length > 0 && canDirectImport && (
+        <div
+          className="rounded-lg border border-[#005B33]/30 bg-[#005B33]/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          data-testid="banner-direct-import"
+        >
+          <div className="space-y-0.5">
+            <p className="text-sm font-semibold text-[#0B152D]">
+              Auto-detected schema: <span className="font-mono text-[#113682]">{detectedSchemaLabel}</span>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {parsedData.rows.length} items ready for direct ingestion with full metadata, candidates, certificates, warmups, and sentinels preserved.
+            </p>
+          </div>
+          <Button
+            onClick={onDirectImport}
+            disabled={importing}
+            className="gap-2 bg-[#113682] hover:bg-[#0d2b69] text-white shrink-0"
+            data-testid="button-direct-import"
+          >
+            {importing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Importing...
+              </>
+            ) : (
+              <>
+                <Upload className="w-4 h-4" />
+                Import {parsedData.rows.length} Items Now
+              </>
+            )}
+          </Button>
+        </div>
+      )}
+
       {/* Next button */}
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
         <Button
+          variant={canDirectImport ? "outline" : "default"}
           onClick={onNext}
-          disabled={!file || !parsedData || parsedData.rows.length === 0}
+          disabled={!file || !parsedData || parsedData.rows.length === 0 || importing}
           className="gap-2"
           data-testid="button-next-to-mapping"
         >
-          Continue to Mapping
+          {canDirectImport ? "Customize Column Mapping" : "Continue to Mapping"}
           <ArrowRight className="w-4 h-4" />
         </Button>
       </div>
@@ -695,13 +740,21 @@ function ImportResultsStep({
         </Button>
         <Button
           onClick={() =>
-            navigate(`/admin/campaigns/${campaignId}/results`)
+            navigate(`/campaigns/${campaignId}/results`)
           }
-          className="gap-2 w-full sm:w-auto"
+          className="gap-2 w-full sm:w-auto bg-[#113682] hover:bg-[#0d2b69]"
           data-testid="button-view-campaign"
         >
           View Campaign Results
           <ArrowRight className="w-4 h-4" />
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => navigate(`/review/${campaignId}`)}
+          className="gap-2 w-full sm:w-auto"
+          data-testid="button-start-review-after-upload"
+        >
+          Start Reviewing
         </Button>
       </div>
     </div>
@@ -720,6 +773,8 @@ export default function UploadPage() {
   const [step, setStep] = useState<WizardStep>(1);
   const [file, setFile] = useState<File | null>(null);
   const [rawJsonFile, setRawJsonFile] = useState<File | null>(null);
+  const [canDirectTabular, setCanDirectTabular] = useState(false);
+  const [detectedTabularSchema, setDetectedTabularSchema] = useState<string | null>(null);
   const [jsonFormat, setJsonFormat] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
@@ -739,6 +794,8 @@ export default function UploadPage() {
     setJsonError(null);
     setJsonFormat(null);
     setRawJsonFile(null);
+    setCanDirectTabular(false);
+    setDetectedTabularSchema(null);
 
     if (!selectedFile) {
       setFile(null);
@@ -813,11 +870,49 @@ export default function UploadPage() {
       setFile(selectedFile);
       setParsedData(parsed);
 
+      const tabularCheck = canDirectUploadTabular(parsed.columns);
+      setCanDirectTabular(tabularCheck.directUpload);
+      setDetectedTabularSchema(tabularCheck.directUpload ? tabularCheck.detectedSchema : null);
+
       // Auto-detect mappings
       const autoMappings = createDefaultMappings(parsed.columns);
       setMappings(autoMappings);
     };
     reader.readAsText(selectedFile);
+  };
+
+  // Direct raw file upload (for auto-detected JSON or BioMapper/standard TSV/CSV)
+  const handleDirectFileImport = async () => {
+    if (!file || !parsedData || !campaignId) return;
+    setImporting(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
+        method: "POST",
+        body: formData,
+        credentials: "include",
+      });
+      if (!response.ok) {
+        const text = (await response.text()) || response.statusText;
+        throw new Error(`${response.status}: ${text}`);
+      }
+      const data = await response.json();
+      setImportResult({ success: true, count: data.count ?? parsedData.rows.length });
+      setStep(3);
+      queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
+      queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}`] });
+      queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/next-pair`] });
+    } catch (err: any) {
+      setImportResult({
+        success: false,
+        count: 0,
+        message: err?.message || "An unexpected error occurred during import.",
+      });
+      setStep(3);
+    } finally {
+      setImporting(false);
+    }
   };
 
   // Import handler
@@ -950,7 +1045,11 @@ export default function UploadPage() {
               file={file}
               parsedData={parsedData}
               delimiter={delimiter}
+              detectedSchemaLabel={jsonFormat ?? detectedTabularSchema}
+              canDirectImport={Boolean(rawJsonFile || canDirectTabular)}
+              importing={importing}
               onFileChange={handleFileChange}
+              onDirectImport={handleDirectFileImport}
               onNext={handleNextFromStep1}
             />
           )}
