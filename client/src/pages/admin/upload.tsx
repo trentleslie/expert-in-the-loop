@@ -40,7 +40,11 @@ import {
   RefreshCw,
 } from "lucide-react";
 import type { Campaign, ImportTemplate } from "@shared/schema";
-import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
+import {
+  inspectUploadPayload,
+  humanizeIdentifier,
+  type UploadPreviewSummary,
+} from "@/lib/competitionHelpers";
 import {
   ColumnMapper,
   type ColumnMappings,
@@ -312,14 +316,20 @@ function SaveTemplateDialog({
 function FileUploadStep({
   file,
   parsedData,
+  previewSummary,
   delimiter,
   onFileChange,
+  onDirectImport,
+  importing,
   onNext,
 }: {
   file: File | null;
   parsedData: ParsedData | null;
+  previewSummary: UploadPreviewSummary | null;
   delimiter: "," | "\t";
   onFileChange: (file: File | null) => void;
+  onDirectImport: () => void;
+  importing: boolean;
   onNext: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -346,13 +356,13 @@ function FileUploadStep({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Drop zone */}
       <div
-        className={`border-2 border-dashed rounded-xl p-10 text-center transition-colors cursor-pointer ${
+        className={`border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer ${
           file
-            ? "border-primary/40 bg-primary/5"
-            : "border-border hover:border-primary/40 hover:bg-muted/30"
+            ? "border-[#113682]/40 bg-[#113682]/5"
+            : "border-border hover:border-[#113682]/40 hover:bg-muted/30"
         }`}
         onDrop={handleDrop}
         onDragOver={handleDragOver}
@@ -370,7 +380,7 @@ function FileUploadStep({
           }}
           data-testid="input-file-upload"
         />
-        <FileUp className="w-10 h-10 text-muted-foreground mx-auto mb-3" />
+        <FileUp className="w-9 h-9 text-muted-foreground mx-auto mb-2.5" />
         {file ? (
           <div className="space-y-1">
             <p className="text-sm font-medium text-foreground">{file.name}</p>
@@ -384,11 +394,69 @@ function FileUploadStep({
               Click to upload or drag and drop
             </p>
             <p className="text-xs text-muted-foreground">
-              Supports .json, .csv, and .tsv files
+              Supports BioMapper JSON bundles, harmonize_cohorts TSV, harmonize_many JSON, and generic CSV/TSV
             </p>
           </div>
         )}
       </div>
+
+      {/* Auto-detected BioMapper / Structured Ingestion Summary */}
+      {file && previewSummary && previewSummary.pairs.length > 0 && (
+        <Card className="border-[#113682]/25 bg-[#FAFBFD]" data-testid="card-upload-format-summary">
+          <CardHeader className="py-3 px-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-sm font-semibold text-[#0B152D]">
+                  Detected Format: {humanizeIdentifier(previewSummary.format)}
+                </CardTitle>
+                <Badge
+                  variant="outline"
+                  className="text-[11px] font-mono bg-white border-[#113682]/30 text-[#113682]"
+                  data-testid="badge-detected-format"
+                >
+                  {previewSummary.format}
+                </Badge>
+              </div>
+              <Badge variant="secondary" className="text-xs font-mono tabular-nums">
+                {previewSummary.pairs.length} item{previewSummary.pairs.length === 1 ? "" : "s"} ready
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="px-4 pb-3.5 pt-0 space-y-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                <p className="text-[10px] text-muted-foreground uppercase">Pairs / Single</p>
+                <p className="font-mono font-semibold tabular-nums">
+                  {previewSummary.shapeCounts.pair} / {previewSummary.shapeCounts.single_entity}
+                </p>
+              </div>
+              <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                <p className="text-[10px] text-muted-foreground uppercase">Cohort / Unmapped</p>
+                <p className="font-mono font-semibold tabular-nums">
+                  {previewSummary.shapeCounts.cohort_group} / {previewSummary.shapeCounts.unmapped}
+                </p>
+              </div>
+              <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                <p className="text-[10px] text-muted-foreground uppercase">Warmups / Sentinels</p>
+                <p className="font-mono font-semibold tabular-nums">
+                  {previewSummary.warmupCount} / {previewSummary.sentinelCount}
+                </p>
+              </div>
+              <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                <p className="text-[10px] text-muted-foreground uppercase">Candidates / Certs</p>
+                <p className="font-mono font-semibold tabular-nums">
+                  {previewSummary.candidateItemCount} / {previewSummary.certificateItemCount}
+                </p>
+              </div>
+            </div>
+            {previewSummary.canDirectIngest && (
+              <p className="text-xs text-[#005B33]">
+                All required fields, candidates, certificates, warmups, sentinels, and one-sided unmapped items are auto-mapped for direct import.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* File preview */}
       {file && parsedData && parsedData.rows.length > 0 && (
@@ -409,17 +477,50 @@ function FileUploadStep({
         </div>
       )}
 
-      {/* Next button */}
-      <div className="flex justify-end">
-        <Button
-          onClick={onNext}
-          disabled={!file || !parsedData || parsedData.rows.length === 0}
-          className="gap-2"
-          data-testid="button-next-to-mapping"
-        >
-          Continue to Mapping
-          <ArrowRight className="w-4 h-4" />
-        </Button>
+      {/* Action buttons */}
+      <div className="flex items-center justify-end gap-2 flex-wrap">
+        {previewSummary?.canDirectIngest && !previewSummary.isJson && (
+          <Button
+            variant="outline"
+            onClick={onNext}
+            disabled={!file || !parsedData || parsedData.rows.length === 0 || importing}
+            className="gap-2"
+            data-testid="button-next-to-mapping"
+          >
+            Customize Column Mapping
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        )}
+        {previewSummary?.canDirectIngest ? (
+          <Button
+            onClick={onDirectImport}
+            disabled={!file || importing}
+            className="gap-2"
+            data-testid="button-direct-import"
+          >
+            {importing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Importing...
+              </>
+            ) : (
+              <>
+                <Upload className="w-4 h-4" />
+                Import {previewSummary.pairs.length} Items Directly
+              </>
+            )}
+          </Button>
+        ) : (
+          <Button
+            onClick={onNext}
+            disabled={!file || !parsedData || parsedData.rows.length === 0}
+            className="gap-2"
+            data-testid="button-next-to-mapping"
+          >
+            Continue to Mapping
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -695,7 +796,7 @@ function ImportResultsStep({
         </Button>
         <Button
           onClick={() =>
-            navigate(`/admin/campaigns/${campaignId}/results`)
+            navigate(`/campaigns/${campaignId}/results`)
           }
           className="gap-2 w-full sm:w-auto"
           data-testid="button-view-campaign"
@@ -719,7 +820,8 @@ export default function UploadPage() {
   // Wizard state
   const [step, setStep] = useState<WizardStep>(1);
   const [file, setFile] = useState<File | null>(null);
-  const [rawJsonFile, setRawJsonFile] = useState<File | null>(null);
+  const [rawUploadFile, setRawUploadFile] = useState<File | null>(null);
+  const [previewSummary, setPreviewSummary] = useState<UploadPreviewSummary | null>(null);
   const [jsonFormat, setJsonFormat] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
@@ -738,7 +840,8 @@ export default function UploadPage() {
   const handleFileChange = (selectedFile: File | null) => {
     setJsonError(null);
     setJsonFormat(null);
-    setRawJsonFile(null);
+    setRawUploadFile(null);
+    setPreviewSummary(null);
 
     if (!selectedFile) {
       setFile(null);
@@ -752,85 +855,53 @@ export default function UploadPage() {
       const text = e.target?.result as string;
       if (!text) return;
 
-      const trimmed = text.trim();
-      const isJson =
-        selectedFile.name.toLowerCase().endsWith(".json") ||
-        trimmed.startsWith("{") ||
-        trimmed.startsWith("[");
+      try {
+        const summary = inspectUploadPayload(
+          text,
+          selectedFile.name,
+          campaignId ?? "",
+          campaign?.campaignType ?? "custom",
+        );
 
-      if (isJson) {
-        try {
-          const parsedJson = JSON.parse(text) as unknown;
-          const normalized = normalizeBiomapperPayload(parsedJson, {
-            campaignId: campaignId ?? "",
-            defaultPairType: campaign?.campaignType ?? "custom",
-          });
-          if (normalized.pairs.length === 0) {
-            setJsonError("JSON payload contains no valid items (missing sourceText/sourceId).");
-            setFile(null);
-            setParsedData(null);
-            setMappings(null);
-            return;
-          }
-          const columns = [
-            "itemShape",
-            "sourceText",
-            "sourceId",
-            "sourceDataset",
-            "targetText",
-            "targetId",
-            "targetDataset",
-          ];
-          const rows = normalized.pairs.map((p) => ({
-            itemShape: String(p.itemShape ?? "pair"),
-            sourceText: p.sourceText,
-            sourceId: p.sourceId,
-            sourceDataset: p.sourceDataset,
-            targetText: p.targetText ?? "",
-            targetId: p.targetId ?? "",
-            targetDataset: p.targetDataset ?? "",
-          }));
-          setRawJsonFile(selectedFile);
-          setJsonFormat(normalized.format);
-          setFile(selectedFile);
-          setParsedData({ columns, rows });
-          setMappings(createDefaultMappings(columns));
-          return;
-        } catch (err) {
-          setJsonError(err instanceof Error ? err.message : "Failed to parse JSON file.");
+        if (summary.isJson && summary.pairs.length === 0) {
+          setJsonError("JSON payload contains no valid items (missing sourceText/sourceId).");
           setFile(null);
           setParsedData(null);
           setMappings(null);
           return;
         }
+
+        setPreviewSummary(summary);
+        setDelimiter(summary.delimiter);
+        setJsonFormat(summary.format);
+        setFile(selectedFile);
+        if (summary.canDirectIngest) {
+          setRawUploadFile(selectedFile);
+        }
+        setParsedData({ columns: summary.columns, rows: summary.rows });
+        setMappings(createDefaultMappings(summary.columns));
+      } catch (err) {
+        setJsonError(err instanceof Error ? err.message : "Failed to parse uploaded file.");
+        setFile(null);
+        setParsedData(null);
+        setMappings(null);
       }
-
-      const firstLine = text.split(/\r?\n/)[0] || "";
-      const detectedDelimiter = detectDelimiter(firstLine);
-      setDelimiter(detectedDelimiter);
-
-      const parsed = parseCSV(text, detectedDelimiter);
-      setFile(selectedFile);
-      setParsedData(parsed);
-
-      // Auto-detect mappings
-      const autoMappings = createDefaultMappings(parsed.columns);
-      setMappings(autoMappings);
     };
     reader.readAsText(selectedFile);
   };
 
-  // Import handler
-  const handleImport = async () => {
-    if (!parsedData || (!mappings && !rawJsonFile) || !campaignId) return;
+  // Import handler (direct auto-mapped multipart upload OR manual column-mapped JSON)
+  const executeImport = async (forceDirectMultipart: boolean) => {
+    if (!parsedData || !campaignId) return;
+    if (!forceDirectMultipart && !mappings && !rawUploadFile) return;
 
     setImporting(true);
     try {
-      let expectedCount = parsedData.rows.length;
+      let expectedCount = previewSummary?.pairs.length ?? parsedData.rows.length;
       let response: Response;
-      if (rawJsonFile) {
+      if (forceDirectMultipart && (rawUploadFile || file)) {
         const formData = new FormData();
-        formData.append("file", rawJsonFile);
+        formData.append("file", (rawUploadFile || file)!);
         response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
           method: "POST",
           body: formData,
@@ -856,17 +927,17 @@ export default function UploadPage() {
       }
       const data = await response.json();
 
-      setImportResult({ success: true, count: data.count ?? expectedCount });
+      setImportResult({
+        success: true,
+        count: data.count ?? expectedCount,
+        message: data.message,
+      });
       setStep(3);
 
-      // Invalidate campaign queries so stats refresh
       queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}`],
       });
-      // Newly imported pairs must appear in the review queue — invalidate the
-      // campaign's next-pair query (prefix match) so review isn't stuck on a
-      // stale empty result after import (#11).
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}/next-pair`],
       });
@@ -880,10 +951,17 @@ export default function UploadPage() {
     }
   };
 
+  const handleImport = () => executeImport(Boolean(previewSummary?.isJson));
+  const handleDirectImport = () => executeImport(true);
+
   // Reset wizard for another import
   const handleImportMore = () => {
     setStep(1);
     setFile(null);
+    setRawUploadFile(null);
+    setPreviewSummary(null);
+    setJsonFormat(null);
+    setJsonError(null);
     setParsedData(null);
     setMappings(null);
     setImportResult(null);
@@ -949,8 +1027,11 @@ export default function UploadPage() {
             <FileUploadStep
               file={file}
               parsedData={parsedData}
+              previewSummary={previewSummary}
               delimiter={delimiter}
               onFileChange={handleFileChange}
+              onDirectImport={handleDirectImport}
+              importing={importing}
               onNext={handleNextFromStep1}
             />
           )}

@@ -35,6 +35,8 @@ export type PartitionMember = PairMember;
 type ScoringControlsProps = {
   scoring: ScoringConfig;
   isSubmitting?: boolean;
+  compact?: boolean;
+  hideCertificateCard?: boolean;
 } & (
   | {
       mode?: never;
@@ -75,44 +77,46 @@ function BinaryControls({
   labels,
   onSelect,
   isSubmitting,
+  compact,
 }: {
   labels: { positive: string; negative: string; neutral: string };
   onSelect: (value: BinaryValue) => void;
   isSubmitting?: boolean;
+  compact?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-center gap-3 flex-wrap">
+    <div className={compact ? "grid grid-cols-3 gap-2" : "flex items-center justify-center gap-3 flex-wrap"}>
       <Button
-        size="lg"
+        size={compact ? "default" : "lg"}
         variant="outline"
-        className="h-14 px-6 gap-2"
+        className={compact ? "h-11 px-2.5 gap-1.5 text-xs border-[#E21C52]/30 hover:bg-[#E21C52]/5" : "h-14 px-6 gap-2"}
         onClick={() => onSelect("no_match")}
         disabled={isSubmitting}
         data-testid="button-no-match"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <ThumbsDown className="w-5 h-5" />}
-        {labels.negative}
+        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ThumbsDown className="w-4 h-4 text-[#E21C52]" />}
+        <span className="truncate">{labels.negative}</span>
       </Button>
       <Button
-        size="lg"
+        size={compact ? "default" : "lg"}
         variant="secondary"
-        className="h-14 px-6 gap-2"
+        className={compact ? "h-11 px-2.5 gap-1.5 text-xs" : "h-14 px-6 gap-2"}
         onClick={() => onSelect("unsure")}
         disabled={isSubmitting}
         data-testid="button-unsure"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <HelpCircle className="w-5 h-5" />}
-        {labels.neutral}
+        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <HelpCircle className="w-4 h-4" />}
+        <span className="truncate">{labels.neutral}</span>
       </Button>
       <Button
-        size="lg"
-        className="h-14 px-6 gap-2"
+        size={compact ? "default" : "lg"}
+        className={compact ? "h-11 px-2.5 gap-1.5 text-xs" : "h-14 px-6 gap-2"}
         onClick={() => onSelect("match")}
         disabled={isSubmitting}
         data-testid="button-yes-match"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <ThumbsUp className="w-5 h-5" />}
-        {labels.positive}
+        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ThumbsUp className="w-4 h-4" />}
+        <span className="truncate">{labels.positive}</span>
       </Button>
     </div>
   );
@@ -352,7 +356,7 @@ function ExclusionControls({
         className={`text-sm ${excludedCount === 0 ? "text-muted-foreground" : "text-destructive font-medium"}`}
         data-testid="exclusion-verdict"
       >
-        {excludedCount === 0 ? "One concept" : `Over-merge — ${excludedCount} flagged`}
+        {excludedCount === 0 ? "One concept" : `Over-merge (${excludedCount} flagged)`}
       </span>
       <Button
         size="lg"
@@ -467,37 +471,47 @@ function CertificateReviewControls({
   value,
   onSelect,
   isSubmitting,
+  hideCertificateCard,
 }: {
   certificate?: Record<string, unknown> | null;
   value?: CertificateVotePayload | null;
   onSelect?: (payload: CertificateVotePayload) => void;
   isSubmitting?: boolean;
+  hideCertificateCard?: boolean;
 }) {
   const entries = certificate ? Object.entries(certificate) : [];
   return (
     <div className="space-y-3" data-testid="controls-certificate-review">
-      <div
-        className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1.5"
-        data-testid="card-resolution-certificate"
-      >
-        <div className="font-semibold text-foreground">Resolution Certificate Evidence</div>
-        {entries.length > 0 ? (
-          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-            {entries.map(([k, v]) => (
-              <div key={k} className="flex items-baseline gap-1.5">
-                <dt className="font-mono text-muted-foreground">{k}:</dt>
-                <dd className="text-foreground break-all">
-                  {typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          <p className="text-muted-foreground">
-            No certificate payload available yet (may be hidden until Stage 1 commitment in blinded mode).
-          </p>
-        )}
-      </div>
+      {!hideCertificateCard && (
+        <div
+          className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1.5"
+          data-testid="card-resolution-certificate"
+        >
+          <div className="font-semibold text-foreground">Resolution Certificate Evidence</div>
+          {entries.length > 0 ? (
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+              {entries.map(([k, v]) => (
+                <div key={k} className="flex items-baseline gap-1.5">
+                  <dt className="font-mono text-muted-foreground">{k}:</dt>
+                  <dd className="text-foreground break-all">
+                    {Array.isArray(v)
+                      ? v.map((item) => String(item)).join(", ")
+                      : typeof v === "object" && v !== null
+                        ? Object.entries(v as Record<string, unknown>)
+                            .map(([nk, nv]) => `${nk}: ${String(nv)}`)
+                            .join("; ")
+                        : String(v ?? "")}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-muted-foreground">
+              No certificate payload available yet (hidden until Stage 1 commitment in blinded mode).
+            </p>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-center gap-2">
         {CERTIFICATE_VERDICT_VALUES.map((verdict) => {
           const isSelected = value?.verdict === verdict;
@@ -510,7 +524,7 @@ function CertificateReviewControls({
               key={verdict}
               type="button"
               variant={value != null ? (isSelected ? "default" : "outline") : verdict === "confirmed" ? "default" : "outline"}
-              className="h-10 px-4"
+              className="h-9 px-3 text-xs capitalize"
               onClick={() =>
                 onSelect?.(
                   preservedSuggestedId != null
@@ -521,7 +535,7 @@ function CertificateReviewControls({
               disabled={isSubmitting || !onSelect}
               data-testid={`button-certificate-${verdict}`}
             >
-              {verdict.replace("_", " ")}
+              {verdict.replace(/_/g, " ")}
             </Button>
           );
         })}
@@ -530,7 +544,13 @@ function CertificateReviewControls({
   );
 }
 
-export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringControlsProps) {
+export function ScoringControls({
+  scoring,
+  isSubmitting,
+  compact,
+  hideCertificateCard,
+  ...handlers
+}: ScoringControlsProps) {
   switch (scoring.mode) {
     case "binary":
       return (
@@ -538,6 +558,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           labels={scoring.binary.labels}
           onSelect={handlers.onBinarySelect}
           isSubmitting={isSubmitting}
+          compact={compact}
         />
       );
     case "numeric":
@@ -594,6 +615,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           value={handlers.certificateValue}
           onSelect={handlers.onCertificateSelect}
           isSubmitting={isSubmitting}
+          hideCertificateCard={hideCertificateCard}
         />
       );
     default: {

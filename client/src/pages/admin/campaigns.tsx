@@ -60,11 +60,21 @@ import {
   CheckCircle2,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  RotateCcw,
 } from "lucide-react";
 import type { Campaign, CampaignWithStats } from "@shared/schema";
 import { MembersDialog } from "@/components/MembersDialog";
 import { CampaignConfigEditor } from "@/components/CampaignConfigEditor";
-import { DEFAULT_CAMPAIGN_CONFIG, campaignConfigSchema, type CampaignConfig } from "@shared/campaignConfig";
+import { SampleSizeCalculator } from "@/components/competition/SampleSizeCalculator";
+import { humanizeIdentifier } from "@/lib/competitionHelpers";
+import {
+  DEFAULT_CAMPAIGN_CONFIG,
+  campaignConfigSchema,
+  resolveCampaignConfig,
+  type CampaignConfig,
+} from "@shared/campaignConfig";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -89,6 +99,10 @@ type CreateCampaignForm = z.infer<typeof createCampaignSchema>;
 function CampaignTypeCombobox({ value, onChange }: { value: string; onChange: (val: string) => void }) {
   const [inputValue, setInputValue] = useState(value);
   const [showSuggestions, setShowSuggestions] = useState(false);
+
+  useEffect(() => {
+    setInputValue(value);
+  }, [value]);
 
   const { data: existingTypes = [] } = useQuery<string[]>({
     queryKey: ["/api/campaign-types"],
@@ -199,120 +213,176 @@ function CreateCampaignDialog({ onSuccess }: { onSuccess: () => void }) {
           Create Campaign
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Create New Campaign</DialogTitle>
           <DialogDescription>
-            Set up a new validation campaign for expert review.
+            Configure scoring, blinding, reason taxonomy, calibration, and sample size side-by-side.
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <FormField
-              control={form.control}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Campaign Name</FormLabel>
-                  <FormControl>
-                    <Input 
-                      placeholder="e.g., Q4 Product Recommendations Review" 
-                      {...field}
-                      data-testid="input-campaign-name"
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-8 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <FormField
+                    control={form.control}
+                    name="name"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Campaign Name</FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder="e.g., BioMapper Entity Verification Q4"
+                            {...field}
+                            data-testid="input-campaign-name"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="campaignType"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Campaign Type</FormLabel>
+                        <FormControl>
+                          <CampaignTypeCombobox
+                            value={field.value}
+                            onChange={field.onChange}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <FormField
+                    control={form.control}
+                    name="description"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Description (Optional)</FormLabel>
+                        <FormControl>
+                          <Textarea
+                            placeholder="Brief description of campaign goals..."
+                            className="resize-none"
+                            rows={2}
+                            {...field}
+                            data-testid="input-campaign-description"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name="instructions"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Reviewer Instructions (Optional)</FormLabel>
+                        <FormControl>
+                          <Textarea
+                            placeholder="Guidance shown to reviewers..."
+                            className="resize-none"
+                            rows={2}
+                            {...field}
+                            data-testid="input-campaign-instructions"
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+                <Collapsible open={configOpen} onOpenChange={setConfigOpen} className="border border-border rounded-md">
+                  <CollapsibleTrigger asChild>
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between p-3 text-left"
+                      data-testid="button-toggle-config"
+                    >
+                      <span className="flex items-center gap-2 text-sm font-medium">
+                        <Settings className="w-4 h-4" />
+                        Campaign Protocol &amp; Presets
+                      </span>
+                      {configOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="p-3 pt-0">
+                    <CampaignConfigEditor
+                      value={config}
+                      onChange={setConfig}
+                      onTemplateApplied={(tpl) => {
+                        if (!form.getValues("campaignType")) {
+                          form.setValue("campaignType", tpl.config.scoring.mode);
+                        }
+                      }}
                     />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="description"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Description (Optional)</FormLabel>
-                  <FormControl>
-                    <Textarea 
-                      placeholder="Brief description of the campaign goals..."
-                      className="resize-none"
-                      rows={3}
-                      {...field}
-                      data-testid="input-campaign-description"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="campaignType"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Campaign Type</FormLabel>
-                  <FormControl>
-                    <CampaignTypeCombobox
-                      value={field.value}
-                      onChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                  <p className="text-xs text-muted-foreground">
-                    Choose carefully — the campaign type can't be changed after the campaign is created.
-                  </p>
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="instructions"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Reviewer Instructions (Optional)</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      placeholder="Provide guidance for reviewers on how to evaluate pairs in this campaign..."
-                      className="resize-none"
-                      rows={4}
-                      {...field}
-                      data-testid="input-campaign-instructions"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                  <p className="text-xs text-muted-foreground">
-                    These instructions will be shown to reviewers in a collapsible panel on the review page.
-                  </p>
-                </FormItem>
-              )}
-            />
-            <Collapsible open={configOpen} onOpenChange={setConfigOpen} className="border border-border rounded-md">
-              <CollapsibleTrigger asChild>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between p-3 text-left"
-                  data-testid="button-toggle-config"
-                >
-                  <span className="flex items-center gap-2 text-sm font-medium">
-                    <Settings className="w-4 h-4" />
-                    Configure scoring &amp; display
-                  </span>
-                  {configOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="p-3 pt-0">
-                <CampaignConfigEditor value={config} onChange={setConfig} />
-              </CollapsibleContent>
-            </Collapsible>
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
+              <div className="lg:col-span-4 space-y-3">
+                <SampleSizeCalculator
+                  compact
+                  initialValues={config.studyPlan}
+                  onApplyToStudyPlan={(plan) =>
+                    setConfig((prev) => ({ ...prev, studyPlan: plan }))
+                  }
+                />
+                <Card className="border-card-border bg-[#FAFBFD]">
+                  <CardHeader className="p-3 pb-1.5">
+                    <CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Active Protocol Summary
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-3 pt-1 text-xs space-y-1.5">
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Scoring</span>
+                      <span className="font-medium">{humanizeIdentifier(config.scoring.mode)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Blinding</span>
+                      <span className="font-medium">
+                        {humanizeIdentifier(resolveCampaignConfig(config).blinding.aiVisibility)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Reason taxonomy</span>
+                      <span className="font-medium">
+                        {resolveCampaignConfig(config).reasonTaxonomy.enabled
+                          ? resolveCampaignConfig(config).reasonTaxonomy.requireReasonOnReject
+                            ? "Required on reject"
+                            : "Enabled"
+                          : "Off"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Calibration</span>
+                      <span className="font-medium">
+                        {resolveCampaignConfig(config).calibration.enabled
+                          ? `${resolveCampaignConfig(config).calibration.warmupCount} warmups`
+                          : "Off"}
+                      </span>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
             <DialogFooter>
-              <Button 
-                type="button" 
-                variant="outline" 
+              <Button
+                type="button"
+                variant="outline"
                 onClick={() => setOpen(false)}
               >
                 Cancel
               </Button>
-              <Button 
-                type="submit" 
+              <Button
+                type="submit"
                 disabled={createMutation.isPending}
                 data-testid="button-submit-campaign"
               >
@@ -565,9 +635,9 @@ function EditConfigDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Configure Campaign</DialogTitle>
+          <DialogTitle>Configure Campaign Studio</DialogTitle>
           <DialogDescription>{campaign.name}</DialogDescription>
         </DialogHeader>
 
@@ -584,64 +654,77 @@ function EditConfigDialog({
           </div>
         )}
 
-        {/* Editable details — saved independently of the scoring/display config
-            below so editing instructions never triggers an evidence recompute. */}
-        <div className="space-y-4 rounded-md border border-border p-4">
-          <div className="space-y-2">
-            <Label htmlFor="edit-campaign-name">Campaign Name</Label>
-            <Input
-              id="edit-campaign-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={255}
-              data-testid="input-edit-campaign-name"
-            />
-            {!nameValid && (
-              <p className="text-xs text-destructive">A campaign name is required.</p>
-            )}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-8 space-y-4">
+            <div className="space-y-3 rounded-md border border-border p-3.5 bg-[#FAFBFD]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor="edit-campaign-name" className="text-xs">Campaign Name</Label>
+                  <Input
+                    id="edit-campaign-name"
+                    className="h-8 text-xs bg-white"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={255}
+                    data-testid="input-edit-campaign-name"
+                  />
+                  {!nameValid && (
+                    <p className="text-xs text-destructive">A campaign name is required.</p>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="edit-campaign-description" className="text-xs">Description (Optional)</Label>
+                  <Input
+                    id="edit-campaign-description"
+                    className="h-8 text-xs bg-white"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    maxLength={5000}
+                    data-testid="input-edit-campaign-description"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="edit-campaign-instructions" className="text-xs">Reviewer Instructions (Optional)</Label>
+                <Textarea
+                  id="edit-campaign-instructions"
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  className="resize-none text-xs bg-white"
+                  rows={2}
+                  maxLength={2000}
+                  data-testid="input-edit-campaign-instructions"
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={handleSaveDetails}
+                  disabled={detailsMutation.isPending || !nameValid}
+                  data-testid="button-save-details"
+                >
+                  {detailsMutation.isPending && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
+                  Save details
+                </Button>
+              </div>
+            </div>
+
+            <CampaignConfigEditor value={config} onChange={setConfig} />
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="edit-campaign-description">Description (Optional)</Label>
-            <Textarea
-              id="edit-campaign-description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="resize-none"
-              rows={3}
-              maxLength={5000}
-              data-testid="input-edit-campaign-description"
+
+          <div className="lg:col-span-4 space-y-3">
+            <SampleSizeCalculator
+              compact
+              initialValues={config.studyPlan}
+              onApplyToStudyPlan={(plan) =>
+                setConfig((prev) => ({ ...prev, studyPlan: plan }))
+              }
             />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="edit-campaign-instructions">Reviewer Instructions (Optional)</Label>
-            <Textarea
-              id="edit-campaign-instructions"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              className="resize-none"
-              rows={4}
-              maxLength={2000}
-              data-testid="input-edit-campaign-instructions"
-            />
-            <p className="text-xs text-muted-foreground">
-              Shown to reviewers in a panel at the top of the review page.
-            </p>
-          </div>
-          <div className="flex justify-end">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={handleSaveDetails}
-              disabled={detailsMutation.isPending || !nameValid}
-              data-testid="button-save-details"
-            >
-              {detailsMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-              Save details
-            </Button>
           </div>
         </div>
-
-        <CampaignConfigEditor value={config} onChange={setConfig} />
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -842,54 +925,105 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Badge variant="outline" className="text-[11px] font-normal">
+            {humanizeIdentifier(resolveCampaignConfig(campaign.config).scoring.mode)}
+          </Badge>
+          {resolveCampaignConfig(campaign.config).blinding.aiVisibility !== "always_show" && (
+            <Badge
+              variant="outline"
+              className="text-[11px] font-normal border-[#113682]/30 text-[#113682]"
+            >
+              {humanizeIdentifier(resolveCampaignConfig(campaign.config).blinding.aiVisibility)}
+            </Badge>
+          )}
+          {resolveCampaignConfig(campaign.config).reasonTaxonomy.enabled && (
+            <Badge variant="outline" className="text-[11px] font-normal">
+              Reason codes
+            </Badge>
+          )}
+        </div>
+
         <div className="space-y-2">
           <div className="flex items-center justify-between text-sm">
-            <span className="text-muted-foreground">Progress</span>
-            <span className="font-mono text-xs">
-              {campaign.reviewedPairs} / {campaign.totalPairs} pairs
+            <span className="text-muted-foreground">Consensus progress</span>
+            <span className="font-mono text-xs tabular-nums">
+              {campaign.reviewedPairs} / {campaign.totalPairs} items
             </span>
           </div>
           <Progress value={progress} className="h-2" />
         </div>
 
-        <div className="flex items-center gap-2 pt-2 flex-wrap">
+        <div className="flex items-center gap-2 pt-1 flex-wrap">
           <Button
             variant="outline"
             size="sm"
-            className="gap-2"
+            className="gap-1.5 h-8 text-xs"
             asChild
             data-testid={`button-upload-pairs-${campaign.id}`}
           >
             <Link href={`/admin/campaigns/${campaign.id}/upload`}>
-              <Upload className="w-4 h-4" />
-              Upload Pairs
+              <Upload className="w-3.5 h-3.5" />
+              Upload
             </Link>
           </Button>
-          {campaign.totalPairs > 0 && (
-            <>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                asChild
-                data-testid={`button-browse-${campaign.id}`}
-              >
-                <Link href={`/admin/campaigns/${campaign.id}/results`}>
-                  <Search className="w-4 h-4" />
-                  Browse
-                </Link>
-              </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                onClick={handleExport}
-                data-testid={`button-export-${campaign.id}`}
-              >
-                <Download className="w-4 h-4" />
-                Export
-              </Button>
-            </>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 h-8 text-xs"
+            onClick={() => setConfigDialogOpen(true)}
+            data-testid={`button-configure-inline-${campaign.id}`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            Configure
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 h-8 text-xs"
+            asChild
+            data-testid={`button-browse-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/results`}>
+              <Search className="w-3.5 h-3.5" />
+              Results
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 h-8 text-xs"
+            asChild
+            data-testid={`button-report-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/report`}>
+              <FileBarChart2 className="w-3.5 h-3.5" />
+              Report
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 h-8 text-xs"
+            asChild
+            data-testid={`button-adjudicate-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+              <Scale className="w-3.5 h-3.5" />
+              Adjudicate
+            </Link>
+          </Button>
+          {campaign.status === "archived" && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="gap-1.5 h-8 text-xs"
+              onClick={() => updateStatusMutation.mutate("active")}
+              data-testid={`button-restore-inline-${campaign.id}`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restore
+            </Button>
           )}
         </div>
       </CardContent>

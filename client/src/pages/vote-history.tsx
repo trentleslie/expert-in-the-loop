@@ -147,24 +147,39 @@ function VoteCard({
               </div>
               <div>
                 <p className="text-xs text-muted-foreground mb-1">Target</p>
-                <p className="text-sm line-clamp-2">{vote.pair.targetText || "(No match)"}</p>
+                <p className="text-sm line-clamp-2">
+                  {vote.pair.targetText || "(Unmapped one-sided item)"}
+                </p>
                 <p className="text-xs font-mono text-muted-foreground mt-1">
-                  {isLoinc ? (
-                    <a
-                      href={`https://loinc.org/${vote.pair.targetId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-primary hover:underline"
-                    >
-                      {vote.pair.targetId}
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                  {vote.pair.targetId ? (
+                    isLoinc ? (
+                      <a
+                        href={`https://loinc.org/${vote.pair.targetId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        {vote.pair.targetId}
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : (
+                      vote.pair.targetId
+                    )
                   ) : (
-                    vote.pair.targetId
+                    "No target ID"
                   )}
                 </p>
               </div>
             </div>
+            {vote.reasonCodes && vote.reasonCodes.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {vote.reasonCodes.map((rc) => (
+                  <Badge key={rc} variant="outline" className="text-[11px]">
+                    {rc.replace(/_/g, " ")}
+                  </Badge>
+                ))}
+              </div>
+            )}
             {vote.expertSelectedCode && (
               <div className="mt-2">
                 <Badge variant="outline" className="text-xs">
