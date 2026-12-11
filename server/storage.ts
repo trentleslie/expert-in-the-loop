@@ -731,6 +731,31 @@ export class DatabaseStorage implements IStorage {
       }
     }
 
+    // Under human_first_reveal, pin any pair this user has already revealed
+    // (Stage 1 committed) but not yet voted on or skipped so mid-flow reloads
+    // always return to the same revealed item.
+    if (resolved.blinding.aiVisibility === "human_first_reveal") {
+      const pendingReveals = await db
+        .select({ pair: pairs })
+        .from(voteReveals)
+        .innerJoin(pairs, eq(voteReveals.pairId, pairs.id))
+        .where(
+          and(
+            eq(voteReveals.userId, userId),
+            eq(pairs.campaignId, campaignId),
+            eq(pairs.isWarmup, false),
+            not(eq(pairs.evidenceStatus, "deprecated")),
+            notExcluded,
+          ),
+        )
+        .orderBy(voteReveals.revealedAt, pairs.id)
+        .limit(1);
+
+      if (pendingReveals.length > 0) {
+        return pendingReveals[0].pair;
+      }
+    }
+
     const strategyOrder =
       resolved.queueStrategy === "balanced_n_rater"
         ? sql`COUNT(${votes.id}), RANDOM()`

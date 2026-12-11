@@ -568,4 +568,90 @@ describe("PGlite storage and verification integration", () => {
       expect(out).not.toContain("\u2014");
     }
   });
+
+  it("pins an unfinished human_first_reveal pair across reloads in getNextPairForUser", async () => {
+    await seedUsers();
+    const config = resolveCampaignConfig({
+      ...DEFAULT_CAMPAIGN_CONFIG,
+      blinding: { aiVisibility: "human_first_reveal", randomizeCandidateOrder: false },
+      queueStrategy: "balanced_n_rater",
+      calibration: { enabled: false, warmupCount: 0 },
+    });
+
+    const campaign = await storage.createCampaign({
+      name: "Pinning Reload Check",
+      description: "Verify Stage 1 revealed pair stays pinned until voted or skipped",
+      instructions: "Commit Stage 1 before viewing AI reasoning",
+      campaignType: "metabolomics",
+      status: "active",
+      createdBy: "admin-1",
+      config,
+    });
+    await storage.joinCampaign(campaign.id, "rater-1");
+
+    const rows = Array.from({ length: 5 }, (_, idx) => ({
+      campaignId: campaign.id,
+      pairType: "metabolomics",
+      sourceText: `Pin Source ${idx}`,
+      sourceDataset: "synth_a",
+      sourceId: `PIN:S${idx}`,
+      targetText: `Pin Target ${idx}`,
+      targetDataset: "synth_b",
+      targetId: `PIN:T${idx}`,
+      itemShape: "pair" as const,
+      evidenceStatus: "unreviewed" as const,
+      resolutionLayer: "ai_assisted" as const,
+      llmConfidence: 0.75,
+      llmModel: "synth-v1",
+      llmReasoning: `Reason ${idx}`,
+    }));
+    await storage.createPairs(rows);
+
+    const resultsPage = await storage.getCampaignResults(campaign.id, { page: 1, limit: 10 });
+    const pinnedPair = resultsPage.pairs[2].pair;
+    const deprecatedPair = resultsPage.pairs[0].pair;
+
+    // A deprecated revealed pair must NOT be pinned
+    await storage.upsertVoteReveal(deprecatedPair.id, "rater-1", { scoreBinary: "no_match" });
+    await storage.deprecatePair(campaign.id, deprecatedPair.id, {
+      reason: "Superseded during test",
+      userId: "admin-1",
+    });
+
+    // Reveal pinnedPair for rater-1 without submitting a final vote
+    await storage.upsertVoteReveal(pinnedPair.id, "rater-1", { scoreBinary: "match" });
+
+    for (let i = 0; i < 10; i++) {
+      const next = await storage.getNextPairForUser(campaign.id, "rater-1", config);
+      expect(next?.id).toBe(pinnedPair.id);
+    }
+
+    // Once voted on, pinnedPair leaves the queue and another unvoted pair is served
+    await storage.castVote(
+      pinnedPair.id,
+      "rater-1",
+      {
+        scoreBinary: "match",
+        scoreNumeric: null,
+        scorePartition: null,
+        scoreExclusion: null,
+        scoreCandidate: null,
+        scoreSssom: null,
+        scoreCertificate: null,
+        reasonCodes: null,
+        initialVote: { scoreBinary: "match" },
+        revealedAiAt: new Date(),
+        isWarmup: false,
+        scoringMode: "binary",
+        expertSelectedCode: null,
+        reviewerNotes: null,
+      },
+      config,
+    );
+
+    const afterVote = await storage.getNextPairForUser(campaign.id, "rater-1", config);
+    expect(afterVote).not.toBeNull();
+    expect(afterVote!.id).not.toBe(pinnedPair.id);
+    expect(afterVote!.id).not.toBe(deprecatedPair.id);
+  });
 });
