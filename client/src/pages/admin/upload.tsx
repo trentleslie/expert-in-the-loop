@@ -42,6 +42,13 @@ import {
 import type { Campaign, ImportTemplate } from "@shared/schema";
 import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
 import {
+  canDirectUploadTabular,
+  formatApiError,
+  parseDelimitedText,
+  readJsonOrThrow,
+  validateUploadFileSize,
+} from "@/lib/competitionHelpers";
+import {
   ColumnMapper,
   type ColumnMappings,
   createDefaultMappings,
@@ -64,71 +71,6 @@ type ImportResult = {
   count: number;
   message?: string;
 };
-
-// ─── CSV Parsing Utility ──────────────────────────────────────────────────────
-
-function detectDelimiter(firstLine: string): "," | "\t" {
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  return tabCount > commaCount ? "\t" : ",";
-}
-
-function parseCSV(
-  text: string,
-  delimiter: "," | "\t"
-): { columns: string[]; rows: Record<string, string>[] } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
-  if (lines.length === 0) return { columns: [], rows: [] };
-
-  // Parse a single line respecting quoted fields
-  const parseLine = (line: string): string[] => {
-    const fields: string[] = [];
-    let current = "";
-    let inQuotes = false;
-
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQuotes) {
-        if (ch === '"') {
-          // Check for escaped quote
-          if (i + 1 < line.length && line[i + 1] === '"') {
-            current += '"';
-            i++;
-          } else {
-            inQuotes = false;
-          }
-        } else {
-          current += ch;
-        }
-      } else {
-        if (ch === '"') {
-          inQuotes = true;
-        } else if (ch === delimiter) {
-          fields.push(current.trim());
-          current = "";
-        } else {
-          current += ch;
-        }
-      }
-    }
-    fields.push(current.trim());
-    return fields;
-  };
-
-  const columns = parseLine(lines[0]);
-  const rows: Record<string, string>[] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = parseLine(lines[i]);
-    const row: Record<string, string> = {};
-    columns.forEach((col, idx) => {
-      row[col] = values[idx] ?? "";
-    });
-    rows.push(row);
-  }
-
-  return { columns, rows };
-}
 
 // ─── Transform rows to pair objects using mappings ────────────────────────────
 
@@ -313,13 +255,21 @@ function FileUploadStep({
   file,
   parsedData,
   delimiter,
+  detectedSchemaLabel,
+  canDirectImport,
+  importing,
   onFileChange,
+  onDirectImport,
   onNext,
 }: {
   file: File | null;
   parsedData: ParsedData | null;
   delimiter: "," | "\t";
+  detectedSchemaLabel: string | null;
+  canDirectImport: boolean;
+  importing: boolean;
   onFileChange: (file: File | null) => void;
+  onDirectImport: () => void;
   onNext: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -349,7 +299,10 @@ function FileUploadStep({
     <div className="space-y-6">
       {/* Drop zone */}
       <div
-        className={`border-2 border-dashed rounded-xl p-10 text-center transition-colors cursor-pointer ${
+        role="button"
+        tabIndex={0}
+        aria-label="Upload JSON, CSV, or TSV file"
+        className={`border-2 border-dashed rounded-xl p-10 text-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#113682] ${
           file
             ? "border-primary/40 bg-primary/5"
             : "border-border hover:border-primary/40 hover:bg-muted/30"
@@ -357,6 +310,12 @@ function FileUploadStep({
         onDrop={handleDrop}
         onDragOver={handleDragOver}
         onClick={() => fileInputRef.current?.click()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            fileInputRef.current?.click();
+          }
+        }}
         data-testid="dropzone-file"
       >
         <input
@@ -367,6 +326,7 @@ function FileUploadStep({
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) handleFileSelect(f);
+            e.target.value = "";
           }}
           data-testid="input-file-upload"
         />
@@ -409,15 +369,51 @@ function FileUploadStep({
         </div>
       )}
 
+      {/* Auto-detected fast-track banner + actions */}
+      {file && parsedData && parsedData.rows.length > 0 && canDirectImport && (
+        <div
+          className="rounded-lg border border-[#005B33]/30 bg-[#005B33]/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          data-testid="banner-direct-import"
+        >
+          <div className="space-y-0.5">
+            <p className="text-sm font-semibold text-[#0B152D]">
+              Auto-detected schema: <span className="font-mono text-[#113682]">{detectedSchemaLabel}</span>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {parsedData.rows.length} items ready for direct ingestion with full metadata, candidates, certificates, warmups, and sentinels preserved.
+            </p>
+          </div>
+          <Button
+            onClick={onDirectImport}
+            disabled={importing}
+            className="gap-2 bg-[#113682] hover:bg-[#0d2b69] text-white shrink-0"
+            data-testid="button-direct-import"
+          >
+            {importing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Importing...
+              </>
+            ) : (
+              <>
+                <Upload className="w-4 h-4" />
+                Import {parsedData.rows.length} Items Now
+              </>
+            )}
+          </Button>
+        </div>
+      )}
+
       {/* Next button */}
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
         <Button
+          variant={canDirectImport ? "outline" : "default"}
           onClick={onNext}
-          disabled={!file || !parsedData || parsedData.rows.length === 0}
+          disabled={!file || !parsedData || parsedData.rows.length === 0 || importing}
           className="gap-2"
           data-testid="button-next-to-mapping"
         >
-          Continue to Mapping
+          {canDirectImport ? "Customize Column Mapping" : "Continue to Mapping"}
           <ArrowRight className="w-4 h-4" />
         </Button>
       </div>
@@ -473,10 +469,10 @@ function ColumnMappingStep({
         description: "Column mappings saved as a reusable template.",
       });
     },
-    onError: () => {
+    onError: (err: unknown) => {
       toast({
         title: "Save failed",
-        description: "Could not save the template.",
+        description: formatApiError(err, "Could not save the template."),
         variant: "destructive",
       });
     },
@@ -695,13 +691,21 @@ function ImportResultsStep({
         </Button>
         <Button
           onClick={() =>
-            navigate(`/admin/campaigns/${campaignId}/results`)
+            navigate(`/campaigns/${campaignId}/results`)
           }
-          className="gap-2 w-full sm:w-auto"
+          className="gap-2 w-full sm:w-auto bg-[#113682] hover:bg-[#0d2b69]"
           data-testid="button-view-campaign"
         >
           View Campaign Results
           <ArrowRight className="w-4 h-4" />
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => navigate(`/review/${campaignId}`)}
+          className="gap-2 w-full sm:w-auto"
+          data-testid="button-start-review-after-upload"
+        >
+          Start Reviewing
         </Button>
       </div>
     </div>
@@ -720,6 +724,8 @@ export default function UploadPage() {
   const [step, setStep] = useState<WizardStep>(1);
   const [file, setFile] = useState<File | null>(null);
   const [rawJsonFile, setRawJsonFile] = useState<File | null>(null);
+  const [canDirectTabular, setCanDirectTabular] = useState(false);
+  const [detectedTabularSchema, setDetectedTabularSchema] = useState<string | null>(null);
   const [jsonFormat, setJsonFormat] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
@@ -727,6 +733,7 @@ export default function UploadPage() {
   const [mappings, setMappings] = useState<ColumnMappings | null>(null);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const fileReadSeqRef = useRef(0);
 
   // Fetch campaign details
   const { data: campaign } = useQuery<Campaign>({
@@ -736,9 +743,12 @@ export default function UploadPage() {
 
   // Handle file selection and parsing
   const handleFileChange = (selectedFile: File | null) => {
+    const seq = ++fileReadSeqRef.current;
     setJsonError(null);
     setJsonFormat(null);
     setRawJsonFile(null);
+    setCanDirectTabular(false);
+    setDetectedTabularSchema(null);
 
     if (!selectedFile) {
       setFile(null);
@@ -747,8 +757,18 @@ export default function UploadPage() {
       return;
     }
 
+    const sizeErr = validateUploadFileSize(selectedFile);
+    if (sizeErr) {
+      setJsonError(sizeErr);
+      setFile(null);
+      setParsedData(null);
+      setMappings(null);
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (seq !== fileReadSeqRef.current) return;
       const text = e.target?.result as string;
       if (!text) return;
 
@@ -805,56 +825,78 @@ export default function UploadPage() {
         }
       }
 
-      const firstLine = text.split(/\r?\n/)[0] || "";
-      const detectedDelimiter = detectDelimiter(firstLine);
-      setDelimiter(detectedDelimiter);
-
-      const parsed = parseCSV(text, detectedDelimiter);
+      const parsed = parseDelimitedText(text);
+      setDelimiter(parsed.delimiter);
       setFile(selectedFile);
-      setParsedData(parsed);
+      setParsedData({ columns: parsed.columns, rows: parsed.rows });
+
+      const tabularCheck = canDirectUploadTabular(parsed.columns);
+      setCanDirectTabular(tabularCheck.directUpload);
+      setDetectedTabularSchema(tabularCheck.directUpload ? tabularCheck.detectedSchema : null);
 
       // Auto-detect mappings
       const autoMappings = createDefaultMappings(parsed.columns);
       setMappings(autoMappings);
     };
+    reader.onerror = () => {
+      if (seq !== fileReadSeqRef.current) return;
+      setJsonError("Failed to read file. Please try again.");
+      setFile(null);
+      setParsedData(null);
+      setMappings(null);
+    };
     reader.readAsText(selectedFile);
   };
 
-  // Import handler
+  // Direct raw file upload (for auto-detected JSON or BioMapper/standard TSV/CSV)
+  const handleDirectFileImport = async () => {
+    if (!file || !parsedData || !campaignId) return;
+    setImporting(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
+        method: "POST",
+        body: formData,
+        credentials: "include",
+      });
+      const data = await readJsonOrThrow<{ count?: number }>(response);
+      setImportResult({ success: true, count: data.count ?? parsedData.rows.length });
+      setStep(3);
+      queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
+      queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}`] });
+      queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/next-pair`] });
+    } catch (err: unknown) {
+      setImportResult({
+        success: false,
+        count: 0,
+        message: formatApiError(err, "An unexpected error occurred during import."),
+      });
+      setStep(3);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  // Step 2 custom-mapped import handler (always honors custom column mappings)
   const handleImport = async () => {
-    if (!parsedData || (!mappings && !rawJsonFile) || !campaignId) return;
+    if (!parsedData || !mappings || !campaignId) return;
 
     setImporting(true);
     try {
-      let expectedCount = parsedData.rows.length;
-      let response: Response;
-      if (rawJsonFile) {
-        const formData = new FormData();
-        formData.append("file", rawJsonFile);
-        response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
-          method: "POST",
-          body: formData,
-          credentials: "include",
-        });
-        if (!response.ok) {
-          const text = (await response.text()) || response.statusText;
-          throw new Error(`${response.status}: ${text}`);
-        }
-      } else {
-        const pairs = transformRowsToPairs(
-          parsedData.rows,
-          mappings!,
-          campaign?.campaignType ?? "custom"
-        );
-        expectedCount = pairs.length;
+      const pairs = transformRowsToPairs(
+        parsedData.rows,
+        mappings,
+        campaign?.campaignType ?? "custom"
+      );
+      const expectedCount = pairs.length;
 
-        response = await apiRequest(
-          "POST",
-          `/api/campaigns/${campaignId}/pairs`,
-          { pairs }
-        );
-      }
-      const data = await response.json();
+      const response = await apiRequest(
+        "POST",
+        `/api/campaigns/${campaignId}/pairs`,
+        { pairs }
+      );
+      const data = await readJsonOrThrow<{ count?: number }>(response);
 
       setImportResult({ success: true, count: data.count ?? expectedCount });
       setStep(3);
@@ -864,15 +906,13 @@ export default function UploadPage() {
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}`],
       });
-      // Newly imported pairs must appear in the review queue — invalidate the
-      // campaign's next-pair query (prefix match) so review isn't stuck on a
-      // stale empty result after import (#11).
+      // Newly imported pairs must appear in the review queue - invalidate the
+      // campaign's next-pair query so review isn't stuck on a stale empty result.
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}/next-pair`],
       });
-    } catch (err: any) {
-      const message =
-        err?.message || "An unexpected error occurred during import.";
+    } catch (err: unknown) {
+      const message = formatApiError(err, "An unexpected error occurred during import.");
       setImportResult({ success: false, count: 0, message });
       setStep(3);
     } finally {
@@ -882,8 +922,14 @@ export default function UploadPage() {
 
   // Reset wizard for another import
   const handleImportMore = () => {
+    fileReadSeqRef.current++;
     setStep(1);
     setFile(null);
+    setRawJsonFile(null);
+    setJsonFormat(null);
+    setJsonError(null);
+    setCanDirectTabular(false);
+    setDetectedTabularSchema(null);
     setParsedData(null);
     setMappings(null);
     setImportResult(null);
@@ -950,7 +996,11 @@ export default function UploadPage() {
               file={file}
               parsedData={parsedData}
               delimiter={delimiter}
+              detectedSchemaLabel={jsonFormat ?? detectedTabularSchema}
+              canDirectImport={Boolean(rawJsonFile || canDirectTabular)}
+              importing={importing}
               onFileChange={handleFileChange}
+              onDirectImport={handleDirectFileImport}
               onNext={handleNextFromStep1}
             />
           )}
