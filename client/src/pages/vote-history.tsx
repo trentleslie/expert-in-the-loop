@@ -333,11 +333,11 @@ function EditVoteDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
+      <DialogContent className="max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle>Edit Vote</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 py-4">
+        <div className="space-y-4 py-4 flex-1 min-h-0 overflow-y-auto pr-1">
           <div className="p-3 rounded-md bg-muted/50">
             <p className="text-sm font-medium mb-1">Source</p>
             <p className="text-sm text-muted-foreground line-clamp-2">
@@ -614,7 +614,7 @@ function EditVoteDialog({
             />
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
