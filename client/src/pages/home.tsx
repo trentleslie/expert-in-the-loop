@@ -20,12 +20,18 @@ import {
   MoreVertical,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  Table2,
+  History,
 } from "lucide-react";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/lib/auth";
 import { deriveRoleById, sortByOwnership, type ViewerRole } from "@/lib/campaignFocus";
 import { MembersDialog } from "@/components/MembersDialog";
+import { resolveCampaignConfig } from "@shared/campaignConfig";
+import { describeAiVisibility, describeScoringMode } from "@/lib/competitionHelpers";
 import type { CampaignWithStats, UserStats } from "@shared/schema";
 import {
   EVIDENCE_TIER_META,
@@ -212,31 +218,67 @@ function CampaignCard({
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <ClipboardList className="w-3.5 h-3.5" />
-          <span>{getTypeLabel(campaign.campaignType)}</span>
+        <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted-foreground">
+          <Badge variant="outline" className="text-[11px] font-normal">
+            {describeScoringMode(resolveCampaignConfig(campaign.config).scoring.mode)}
+          </Badge>
+          {resolveCampaignConfig(campaign.config).blinding.aiVisibility !== "always_show" && (
+            <Badge variant="secondary" className="text-[11px] font-normal">
+              {describeAiVisibility(resolveCampaignConfig(campaign.config).blinding.aiVisibility)}
+            </Badge>
+          )}
+          {resolveCampaignConfig(campaign.config).calibration.enabled && (
+            <Badge variant="secondary" className="text-[11px] font-normal">
+              Warmup
+            </Badge>
+          )}
         </div>
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-sm">
-            <span className="text-muted-foreground">Progress</span>
-            <span className="font-mono text-xs">
-              {campaign.reviewedPairs} / {campaign.totalPairs} pairs
+            <span className="text-muted-foreground">Consensus Progress</span>
+            <span className="font-mono text-xs tabular-nums">
+              {campaign.reviewedPairs} / {campaign.totalPairs} items
             </span>
           </div>
           <EvidenceTierProgress campaign={campaign} progress={progress} />
         </div>
 
-        <Link href={`/review/${campaign.id}`}>
-          <Button
-            className="w-full gap-2"
-            disabled={campaign.status !== "active"}
-            data-testid={`button-review-campaign-${campaign.id}`}
-          >
-            Start Reviewing
-            <ArrowRight className="w-4 h-4" />
-          </Button>
-        </Link>
+        <div className="space-y-2 pt-1">
+          <Link href={`/review/${campaign.id}`}>
+            <Button
+              className="w-full gap-2"
+              disabled={campaign.status !== "active"}
+              data-testid={`button-review-campaign-${campaign.id}`}
+            >
+              Start Reviewing
+              <ArrowRight className="w-4 h-4" />
+            </Button>
+          </Link>
+
+          {canManage && (
+            <div className="grid grid-cols-3 gap-1.5 pt-1" data-testid={`owner-links-${campaign.id}`}>
+              <Button variant="outline" size="sm" className="h-8 text-xs gap-1 px-2" asChild>
+                <Link href={`/campaigns/${campaign.id}/results`} data-testid={`link-home-results-${campaign.id}`}>
+                  <Table2 className="w-3.5 h-3.5 shrink-0" />
+                  Results
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" className="h-8 text-xs gap-1 px-2" asChild>
+                <Link href={`/campaigns/${campaign.id}/adjudicate`} data-testid={`link-home-adjudicate-${campaign.id}`}>
+                  <Scale className="w-3.5 h-3.5 shrink-0" />
+                  Adjudicate
+                </Link>
+              </Button>
+              <Button variant="outline" size="sm" className="h-8 text-xs gap-1 px-2" asChild>
+                <Link href={`/campaigns/${campaign.id}/report`} data-testid={`link-home-report-${campaign.id}`}>
+                  <FileBarChart2 className="w-3.5 h-3.5 shrink-0" />
+                  Report
+                </Link>
+              </Button>
+            </div>
+          )}
+        </div>
       </CardContent>
       {canManage && (
         <MembersDialog
@@ -333,13 +375,29 @@ export default function HomePage() {
     <div className="min-h-screen bg-background">
       <div className="max-w-6xl mx-auto p-6 space-y-8">
         {/* Header */}
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold text-foreground">
-            Welcome back, {user?.displayName?.split(" ")[0] || "Reviewer"}
-          </h1>
-          <p className="text-muted-foreground">
-            Continue reviewing the campaigns you own or have joined
-          </p>
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-semibold text-foreground">
+              Welcome back, {user?.displayName?.split(" ")[0] || "Reviewer"}
+            </h1>
+            <p className="text-muted-foreground text-sm">
+              Continue reviewing active queues, revise past votes, or open owner workbenches
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" className="gap-1.5" asChild>
+              <Link href="/vote-history">
+                <History className="w-4 h-4" />
+                Vote History
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" className="gap-1.5" asChild>
+              <Link href="/stats">
+                <BarChart3 className="w-4 h-4" />
+                My Stats
+              </Link>
+            </Button>
+          </div>
         </div>
 
         {/* Stats Overview */}
@@ -425,7 +483,7 @@ export default function HomePage() {
                   <p className="text-sm text-muted-foreground text-center max-w-sm">
                     {isAdmin
                       ? "Create a campaign from Manage Campaigns, then share its link to invite reviewers."
-                      : "Open a campaign link shared by an owner to join it — your campaigns will show up here."}
+                      : "Open a campaign link shared by an owner to join it: your campaigns will show up here."}
                   </p>
                 </CardContent>
               </Card>

@@ -309,17 +309,34 @@ function SaveTemplateDialog({
 
 // ─── Step 1: File Upload ───────────────────────────────────────────────────────
 
+type AutoDetectSummary = {
+  format: string;
+  totalItems: number;
+  unmappedCount: number;
+  warmupCount: number;
+  sentinelCount: number;
+  withCandidatesCount: number;
+  withCertificateCount: number;
+  cohortGroupCount: number;
+};
+
 function FileUploadStep({
   file,
   parsedData,
   delimiter,
+  autoSummary,
+  importing,
   onFileChange,
+  onAutoImport,
   onNext,
 }: {
   file: File | null;
   parsedData: ParsedData | null;
   delimiter: "," | "\t";
+  autoSummary: AutoDetectSummary | null;
+  importing: boolean;
   onFileChange: (file: File | null) => void;
+  onAutoImport: () => void;
   onNext: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -384,11 +401,87 @@ function FileUploadStep({
               Click to upload or drag and drop
             </p>
             <p className="text-xs text-muted-foreground">
-              Supports .json, .csv, and .tsv files
+              Supports .json, .csv, and .tsv files (auto-detects BioMapper, cohort harmonization, and generic schemas)
             </p>
           </div>
         )}
       </div>
+
+      {/* Auto-detected structured payload summary */}
+      {file && autoSummary && (
+        <Card className="border-primary/30 bg-primary/[0.03]" data-testid="card-autodetect-summary">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Badge variant="default" className="text-xs font-mono" data-testid="badge-detected-format">
+                    {autoSummary.format}
+                  </Badge>
+                  <span className="text-sm font-semibold text-foreground">
+                    Schema auto-detected ({autoSummary.totalItems} ready to import)
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Fields, nested candidates, certificates, warmups, sentinels, and one-sided rows will be preserved automatically.
+                </p>
+              </div>
+              <Button
+                onClick={onAutoImport}
+                disabled={importing}
+                className="gap-2"
+                data-testid="button-auto-import"
+              >
+                {importing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Importing...
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-4 h-4" />
+                    Import {autoSummary.totalItems} Items Now
+                  </>
+                )}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <Badge variant="secondary" className="tabular-nums">
+                {autoSummary.totalItems} items
+              </Badge>
+              {autoSummary.unmappedCount > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {autoSummary.unmappedCount} one-sided / unmapped
+                </Badge>
+              )}
+              {autoSummary.cohortGroupCount > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {autoSummary.cohortGroupCount} multi-cohort groups
+                </Badge>
+              )}
+              {autoSummary.withCandidatesCount > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {autoSummary.withCandidatesCount} with candidates
+                </Badge>
+              )}
+              {autoSummary.withCertificateCount > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {autoSummary.withCertificateCount} with certificates
+                </Badge>
+              )}
+              {autoSummary.warmupCount > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {autoSummary.warmupCount} warmups
+                </Badge>
+              )}
+              {autoSummary.sentinelCount > 0 && (
+                <Badge variant="outline" className="tabular-nums">
+                  {autoSummary.sentinelCount} hidden sentinels
+                </Badge>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* File preview */}
       {file && parsedData && parsedData.rows.length > 0 && (
@@ -410,16 +503,30 @@ function FileUploadStep({
       )}
 
       {/* Next button */}
-      <div className="flex justify-end">
-        <Button
-          onClick={onNext}
-          disabled={!file || !parsedData || parsedData.rows.length === 0}
-          className="gap-2"
-          data-testid="button-next-to-mapping"
-        >
-          Continue to Mapping
-          <ArrowRight className="w-4 h-4" />
-        </Button>
+      <div className="flex justify-end gap-3">
+        {!autoSummary && (
+          <Button
+            onClick={onNext}
+            disabled={!file || !parsedData || parsedData.rows.length === 0}
+            className="gap-2"
+            data-testid="button-next-to-mapping"
+          >
+            Continue to Mapping
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        )}
+        {autoSummary && !file?.name.toLowerCase().endsWith(".json") && (
+          <Button
+            variant="outline"
+            onClick={onNext}
+            disabled={!file || !parsedData || parsedData.rows.length === 0 || importing}
+            className="gap-2"
+            data-testid="button-next-to-mapping"
+          >
+            Customize Column Mapping
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -694,14 +801,20 @@ function ImportResultsStep({
           Import More Pairs
         </Button>
         <Button
-          onClick={() =>
-            navigate(`/admin/campaigns/${campaignId}/results`)
-          }
+          onClick={() => navigate(`/campaigns/${campaignId}/results`)}
           className="gap-2 w-full sm:w-auto"
           data-testid="button-view-campaign"
         >
           View Campaign Results
           <ArrowRight className="w-4 h-4" />
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => navigate(`/campaigns/${campaignId}/report`)}
+          className="gap-2 w-full sm:w-auto"
+          data-testid="button-view-report"
+        >
+          Verification Report
         </Button>
       </div>
     </div>
@@ -719,7 +832,8 @@ export default function UploadPage() {
   // Wizard state
   const [step, setStep] = useState<WizardStep>(1);
   const [file, setFile] = useState<File | null>(null);
-  const [rawJsonFile, setRawJsonFile] = useState<File | null>(null);
+  const [rawAutoFile, setRawAutoFile] = useState<File | null>(null);
+  const [autoSummary, setAutoSummary] = useState<AutoDetectSummary | null>(null);
   const [jsonFormat, setJsonFormat] = useState<string | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
@@ -734,11 +848,26 @@ export default function UploadPage() {
     enabled: !!campaignId,
   });
 
+  const buildAutoSummary = (
+    format: string,
+    pairs: ReturnType<typeof normalizeBiomapperPayload>["pairs"],
+  ): AutoDetectSummary => ({
+    format,
+    totalItems: pairs.length,
+    unmappedCount: pairs.filter((p) => p.itemShape === "unmapped" || !p.targetId).length,
+    warmupCount: pairs.filter((p) => p.isWarmup).length,
+    sentinelCount: pairs.filter((p) => p.isSentinel).length,
+    withCandidatesCount: pairs.filter((p) => Array.isArray(p.candidates) && p.candidates.length > 0).length,
+    withCertificateCount: pairs.filter((p) => p.resolutionCertificate != null).length,
+    cohortGroupCount: pairs.filter((p) => p.itemShape === "cohort_group").length,
+  });
+
   // Handle file selection and parsing
   const handleFileChange = (selectedFile: File | null) => {
     setJsonError(null);
     setJsonFormat(null);
-    setRawJsonFile(null);
+    setRawAutoFile(null);
+    setAutoSummary(null);
 
     if (!selectedFile) {
       setFile(null);
@@ -790,8 +919,9 @@ export default function UploadPage() {
             targetId: p.targetId ?? "",
             targetDataset: p.targetDataset ?? "",
           }));
-          setRawJsonFile(selectedFile);
+          setRawAutoFile(selectedFile);
           setJsonFormat(normalized.format);
+          setAutoSummary(buildAutoSummary(normalized.format, normalized.pairs));
           setFile(selectedFile);
           setParsedData({ columns, rows });
           setMappings(createDefaultMappings(columns));
@@ -813,7 +943,20 @@ export default function UploadPage() {
       setFile(selectedFile);
       setParsedData(parsed);
 
-      // Auto-detect mappings
+      // Check if CSV/TSV matches a known BioMapper / cohort harmonization schema
+      if (parsed.rows.length > 0) {
+        const normalized = normalizeBiomapperPayload(parsed.rows, {
+          campaignId: campaignId ?? "",
+          defaultPairType: campaign?.campaignType ?? "custom",
+        });
+        if (normalized.pairs.length > 0 && normalized.format !== "generic") {
+          setRawAutoFile(selectedFile);
+          setJsonFormat(normalized.format);
+          setAutoSummary(buildAutoSummary(normalized.format, normalized.pairs));
+        }
+      }
+
+      // Auto-detect mappings for manual customization fallback
       const autoMappings = createDefaultMappings(parsed.columns);
       setMappings(autoMappings);
     };
@@ -821,16 +964,16 @@ export default function UploadPage() {
   };
 
   // Import handler
-  const handleImport = async () => {
-    if (!parsedData || (!mappings && !rawJsonFile) || !campaignId) return;
+  const handleImport = async (forceRawAuto = false) => {
+    if (!parsedData || (!mappings && !rawAutoFile) || !campaignId) return;
 
     setImporting(true);
     try {
       let expectedCount = parsedData.rows.length;
       let response: Response;
-      if (rawJsonFile) {
+      if (rawAutoFile && (forceRawAuto || rawAutoFile.name.toLowerCase().endsWith(".json"))) {
         const formData = new FormData();
-        formData.append("file", rawJsonFile);
+        formData.append("file", rawAutoFile);
         response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
           method: "POST",
           body: formData,
@@ -859,14 +1002,10 @@ export default function UploadPage() {
       setImportResult({ success: true, count: data.count ?? expectedCount });
       setStep(3);
 
-      // Invalidate campaign queries so stats refresh
       queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}`],
       });
-      // Newly imported pairs must appear in the review queue — invalidate the
-      // campaign's next-pair query (prefix match) so review isn't stuck on a
-      // stale empty result after import (#11).
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}/next-pair`],
       });
@@ -884,6 +1023,10 @@ export default function UploadPage() {
   const handleImportMore = () => {
     setStep(1);
     setFile(null);
+    setRawAutoFile(null);
+    setAutoSummary(null);
+    setJsonFormat(null);
+    setJsonError(null);
     setParsedData(null);
     setMappings(null);
     setImportResult(null);
@@ -950,7 +1093,10 @@ export default function UploadPage() {
               file={file}
               parsedData={parsedData}
               delimiter={delimiter}
+              autoSummary={autoSummary}
+              importing={importing}
               onFileChange={handleFileChange}
+              onAutoImport={() => void handleImport(true)}
               onNext={handleNextFromStep1}
             />
           )}
@@ -963,7 +1109,7 @@ export default function UploadPage() {
               mappings={mappings}
               onMappingsChange={setMappings}
               onBack={handleBackToStep1}
-              onImport={handleImport}
+              onImport={() => void handleImport(false)}
               importing={importing}
               campaignId={campaignId ?? ""}
             />

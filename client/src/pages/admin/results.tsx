@@ -1,6 +1,12 @@
 import { useState, useMemo, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useParams } from "wouter";
+import { Link, useLocation, useParams } from "wouter";
+import { useAuth } from "@/lib/auth";
+import {
+  formatCleanValue,
+  formatResolutionCertificate,
+  formatVoteValue,
+} from "@/lib/competitionHelpers";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +54,9 @@ import {
   ListFilter,
   Download,
   X,
+  FileBarChart2,
+  Scale,
+  Upload,
 } from "lucide-react";
 import type { Campaign, Pair, Vote, User } from "@shared/schema";
 import type { EvidenceStatus } from "@shared/campaignConfig";
@@ -96,7 +105,7 @@ type PairDetails = {
 function MetadataBadges({ metadata }: { metadata: unknown }) {
   if (!metadata || typeof metadata !== "object") return null;
   const entries = Object.entries(metadata as Record<string, unknown>).filter(
-    ([, v]) => v !== "" && v != null,
+    ([k, v]) => k !== "members" && v !== "" && v != null,
   );
   if (entries.length === 0) return null;
   return (
@@ -107,7 +116,7 @@ function MetadataBadges({ metadata }: { metadata: unknown }) {
           variant="secondary"
           className="text-xs max-w-full break-words whitespace-normal font-normal"
         >
-          {key}: {String(value)}
+          {key}: {formatCleanValue(value)}
         </Badge>
       ))}
     </div>
@@ -162,15 +171,24 @@ function SortableHead({
 }
 
 /** A single vote in the supersession chain. Superseded votes are de-emphasized. */
-function VoteRow({ vote, superseded }: { vote: DetailVote; superseded: boolean }) {
+function VoteRow({
+  vote,
+  superseded,
+  campaign,
+}: {
+  vote: DetailVote;
+  superseded: boolean;
+  campaign: Campaign | undefined;
+}) {
+  const decoded = formatVoteValue(campaign?.config?.scoring, vote);
   return (
     <TableRow
       className={superseded ? "opacity-50" : undefined}
       data-testid={`row-vote-${vote.id}`}
     >
       <TableCell className="text-sm">
-        <div className="flex items-center gap-2">
-          {vote.user.displayName || vote.user.email}
+        <div className="flex items-center gap-2 flex-wrap">
+          <span>{vote.user.displayName || vote.user.email}</span>
           {superseded && (
             <Badge variant="outline" className="text-[10px] px-1 py-0">
               Superseded
@@ -179,22 +197,33 @@ function VoteRow({ vote, superseded }: { vote: DetailVote; superseded: boolean }
         </div>
       </TableCell>
       <TableCell>
-        {vote.scoringMode === "binary" ? (
-          vote.scoreBinary === "match" ? (
-            <ThumbsUp className="w-4 h-4 text-green-600" />
-          ) : vote.scoreBinary === "unsure" ? (
-            <HelpCircle className="w-4 h-4 text-yellow-600" />
-          ) : (
-            <ThumbsDown className="w-4 h-4 text-red-600" />
-          )
-        ) : (
-          <span className="font-mono">{vote.scoreNumeric}</span>
-        )}
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            {vote.scoringMode === "binary" &&
+              (vote.scoreBinary === "match" ? (
+                <ThumbsUp className="w-3.5 h-3.5 text-success shrink-0" />
+              ) : vote.scoreBinary === "unsure" ? (
+                <HelpCircle className="w-3.5 h-3.5 text-warning shrink-0" />
+              ) : (
+                <ThumbsDown className="w-3.5 h-3.5 text-destructive shrink-0" />
+              ))}
+            <span className="text-sm font-medium">{decoded}</span>
+          </div>
+          {Array.isArray(vote.reasonCodes) && vote.reasonCodes.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {vote.reasonCodes.map((rc) => (
+                <Badge key={rc} variant="outline" className="text-[10px] px-1.5 py-0 font-mono">
+                  {rc}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
       </TableCell>
-      <TableCell className="text-sm text-muted-foreground">{vote.scoringMode}</TableCell>
+      <TableCell className="text-xs font-mono text-muted-foreground">{vote.scoringMode}</TableCell>
       <TableCell className="text-xs font-mono">{vote.expertSelectedCode || "-"}</TableCell>
-      <TableCell className="text-xs max-w-32 truncate">{vote.reviewerNotes || "-"}</TableCell>
-      <TableCell className="text-xs text-muted-foreground">
+      <TableCell className="text-xs max-w-40 truncate">{vote.reviewerNotes || "-"}</TableCell>
+      <TableCell className="text-xs text-muted-foreground tabular-nums">
         {new Date(vote.createdAt).toLocaleDateString()}
       </TableCell>
     </TableRow>
@@ -291,8 +320,8 @@ function PairDetailDialog({
               </div>
               <div className="p-4 rounded-lg bg-muted/50">
                 <p className="text-xs text-muted-foreground mb-1">TARGET</p>
-                <p className="text-sm font-medium mb-2">{data.pair.targetDataset}</p>
-                <p className="text-sm">{data.pair.targetText || "(No match)"}</p>
+                <p className="text-sm font-medium mb-2">{data.pair.targetDataset || "Unmapped"}</p>
+                <p className="text-sm">{data.pair.targetText || "Unmapped / one-sided item"}</p>
                 <p className="text-xs font-mono text-muted-foreground mt-2">
                   ID:{" "}
                   {targetLink ? (
@@ -306,12 +335,26 @@ function PairDetailDialog({
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   ) : (
-                    data.pair.targetId
+                    data.pair.targetId || "None"
                   )}
                 </p>
                 <MetadataBadges metadata={data.pair.targetMetadata} />
               </div>
             </div>
+
+            {data.pair.resolutionCertificate && (
+              <div className="p-4 rounded-lg bg-muted/50 space-y-2">
+                <p className="text-xs text-muted-foreground font-medium">RESOLUTION CERTIFICATE</p>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+                  {formatResolutionCertificate(data.pair.resolutionCertificate).map((f) => (
+                    <div key={f.key} className="space-y-0.5">
+                      <dt className="text-muted-foreground">{f.label}</dt>
+                      <dd className="font-mono text-foreground break-words">{f.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
 
             <div className="p-4 rounded-lg bg-muted/50">
               <p className="text-xs text-muted-foreground mb-2">LLM INFO</p>
@@ -361,7 +404,7 @@ function PairDetailDialog({
                   </TableHeader>
                   <TableBody>
                     {activeVotes.map((vote) => (
-                      <VoteRow key={vote.id} vote={vote} superseded={false} />
+                      <VoteRow key={vote.id} vote={vote} superseded={false} campaign={campaign} />
                     ))}
                     {collapseSuperseded && (
                       <TableRow className="hover:bg-transparent">
@@ -386,7 +429,7 @@ function PairDetailDialog({
                     )}
                     {supersededVisible &&
                       supersededVotes.map((vote) => (
-                        <VoteRow key={vote.id} vote={vote} superseded />
+                        <VoteRow key={vote.id} vote={vote} superseded campaign={campaign} />
                       ))}
                   </TableBody>
                 </Table>
@@ -404,6 +447,7 @@ function PairDetailDialog({
 export default function ResultsBrowserPage() {
   const { id: campaignId } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const { isAdmin } = useAuth();
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [consensus, setConsensus] = useState<string>("all");
@@ -415,7 +459,7 @@ export default function ResultsBrowserPage() {
   const [selectedPairId, setSelectedPairId] = useState<string | null>(null);
   const [sortField, setSortField] = useState<SortField>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [exportFormat, setExportFormat] = useState<"csv" | "tsv" | "json">("csv");
+  const [exportFormat, setExportFormat] = useState<"csv" | "tsv" | "json" | "sssom" | "html" | "md">("csv");
   const [isExporting, setIsExporting] = useState(false);
 
   // Multi-select evidence-tier filter, initialized from the URL so a filtered
@@ -565,13 +609,16 @@ export default function ResultsBrowserPage() {
     if (!campaignId) return;
     setIsExporting(true);
     try {
-      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${exportFormat}`);
+      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${exportFormat}`, {
+        credentials: "include",
+      });
       if (!res.ok) throw new Error("Export failed");
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${campaign?.name?.replace(/\s+/g, "_") ?? "export"}_export.${exportFormat}`;
+      const ext = exportFormat === "sssom" ? "sssom.tsv" : exportFormat;
+      a.download = `${campaign?.name?.replace(/\s+/g, "_") ?? "export"}_export.${ext}`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -584,22 +631,50 @@ export default function ResultsBrowserPage() {
   return (
     <div className="min-h-screen bg-background">
       <div className="max-w-7xl mx-auto p-6 space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setLocation("/admin/campaigns")}
-            data-testid="button-back"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Button>
-          <div>
-            <h1 className="text-xl font-semibold text-foreground">
-              Results Browser
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {campaign?.name || "Loading..."}
-            </p>
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setLocation(isAdmin ? "/admin/campaigns" : "/")}
+              data-testid="button-back"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Button>
+            <div>
+              <h1 className="text-xl font-semibold text-foreground">
+                Results Browser
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {campaign?.name || "Loading..."}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {isAdmin && campaignId && (
+              <Button variant="outline" size="sm" className="gap-1.5" asChild>
+                <Link href={`/admin/campaigns/${campaignId}/upload`}>
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload
+                </Link>
+              </Button>
+            )}
+            {campaignId && (
+              <>
+                <Button variant="outline" size="sm" className="gap-1.5" asChild data-testid="link-results-adjudicate">
+                  <Link href={`/campaigns/${campaignId}/adjudicate`}>
+                    <Scale className="w-3.5 h-3.5" />
+                    Adjudication
+                  </Link>
+                </Button>
+                <Button size="sm" className="gap-1.5" asChild data-testid="link-results-report">
+                  <Link href={`/campaigns/${campaignId}/report`}>
+                    <FileBarChart2 className="w-3.5 h-3.5" />
+                    Verification Report
+                  </Link>
+                </Button>
+              </>
+            )}
           </div>
         </div>
 
@@ -732,7 +807,7 @@ export default function ResultsBrowserPage() {
                       .map((s) => EVIDENCE_TIER_META[s].label)
                       .join(", ")}
                   </span>{" "}
-                  on this page — adjust the filter.
+                  on this page: adjust the filter.
                 </p>
                 <Button
                   variant="outline"
@@ -905,15 +980,20 @@ export default function ResultsBrowserPage() {
         <div className="flex items-center justify-end gap-2">
           <Select
             value={exportFormat}
-            onValueChange={(v) => setExportFormat(v as "csv" | "tsv" | "json")}
+            onValueChange={(v) =>
+              setExportFormat(v as "csv" | "tsv" | "json" | "sssom" | "html" | "md")
+            }
           >
-            <SelectTrigger className="w-28" data-testid="select-export-format">
+            <SelectTrigger className="w-36" data-testid="select-export-format">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="csv">CSV</SelectItem>
               <SelectItem value="tsv">TSV</SelectItem>
               <SelectItem value="json">JSON</SelectItem>
+              <SelectItem value="sssom">SSSOM TSV</SelectItem>
+              <SelectItem value="html">HTML Report</SelectItem>
+              <SelectItem value="md">Markdown</SelectItem>
             </SelectContent>
           </Select>
           <Button

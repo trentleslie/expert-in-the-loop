@@ -60,11 +60,21 @@ import {
   CheckCircle2,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  RotateCcw,
+  Sparkles,
 } from "lucide-react";
-import type { Campaign, CampaignWithStats } from "@shared/schema";
+import type { Campaign, CampaignTemplate, CampaignWithStats } from "@shared/schema";
 import { MembersDialog } from "@/components/MembersDialog";
 import { CampaignConfigEditor } from "@/components/CampaignConfigEditor";
-import { DEFAULT_CAMPAIGN_CONFIG, campaignConfigSchema, type CampaignConfig } from "@shared/campaignConfig";
+import {
+  DEFAULT_CAMPAIGN_CONFIG,
+  campaignConfigSchema,
+  resolveCampaignConfig,
+  type CampaignConfig,
+} from "@shared/campaignConfig";
+import { describeAiVisibility, describeScoringMode } from "@/lib/competitionHelpers";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -150,10 +160,14 @@ function CampaignTypeCombobox({ value, onChange }: { value: string; onChange: (v
 function CreateCampaignDialog({ onSuccess }: { onSuccess: () => void }) {
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState<CampaignConfig>(DEFAULT_CAMPAIGN_CONFIG);
-  // Open by default on create so the (now self-describing) config sections are
-  // visible without a click — admins configure infrequently (finding #5 follow-up).
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(true);
   const { toast } = useToast();
+
+  const { data: templates = [] } = useQuery<CampaignTemplate[]>({
+    queryKey: ["/api/campaign-templates"],
+    enabled: open,
+  });
 
   const form = useForm<CreateCampaignForm>({
     resolver: zodResolver(createCampaignSchema),
@@ -165,14 +179,31 @@ function CreateCampaignDialog({ onSuccess }: { onSuccess: () => void }) {
     },
   });
 
+  const applyTemplate = (tpl: CampaignTemplate) => {
+    const parsed = campaignConfigSchema.safeParse(tpl.config);
+    if (parsed.success) {
+      setConfig(parsed.data);
+      setSelectedTemplateId(tpl.id);
+      if (!form.getValues("campaignType").trim()) {
+        form.setValue("campaignType", tpl.config.scoring.mode, { shouldValidate: true });
+      }
+      toast({
+        title: `Applied preset: ${tpl.name}`,
+        description: `${describeScoringMode(tpl.config.scoring.mode)}, ${describeAiVisibility(resolveCampaignConfig(tpl.config).blinding.aiVisibility)}`,
+        duration: 2200,
+      });
+    }
+  };
+
   const createMutation = useMutation({
     mutationFn: (data: CreateCampaignForm & { config: CampaignConfig }) =>
       apiRequest("POST", "/api/campaigns", data),
     onSuccess: () => {
-      toast({ title: "Campaign created", description: "Your new campaign is ready for pairs." });
+      toast({ title: "Campaign created", description: "Your new campaign is ready for items." });
       setOpen(false);
       form.reset();
       setConfig(DEFAULT_CAMPAIGN_CONFIG);
+      setSelectedTemplateId(null);
       setConfigOpen(true);
       onSuccess();
     },
@@ -199,13 +230,72 @@ function CreateCampaignDialog({ onSuccess }: { onSuccess: () => void }) {
           Create Campaign
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Create New Campaign</DialogTitle>
           <DialogDescription>
-            Set up a new validation campaign for expert review.
+            Choose a preset template or customize scoring, cognitive forcing, reason codes, and calibration.
           </DialogDescription>
         </DialogHeader>
+
+        {templates.length > 0 && (
+          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3" data-testid="preset-template-selector">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-primary" />
+                Start from a Preset Template
+              </span>
+              {selectedTemplateId && (
+                <Badge variant="secondary" className="text-[11px]">
+                  Preset applied
+                </Badge>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {templates.map((tpl) => {
+                const isSelected = selectedTemplateId === tpl.id;
+                const resolvedTpl = resolveCampaignConfig(tpl.config);
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => applyTemplate(tpl)}
+                    data-testid={`button-preset-${tpl.id}`}
+                    className={`rounded-md border p-2.5 text-left transition-colors space-y-1 ${
+                      isSelected
+                        ? "border-primary bg-primary/10 ring-1 ring-primary"
+                        : "border-border bg-background hover:border-primary/40"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-foreground truncate">{tpl.name}</p>
+                    {tpl.description && (
+                      <p className="text-[11px] text-muted-foreground line-clamp-2">{tpl.description}</p>
+                    )}
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                        {describeScoringMode(resolvedTpl.scoring.mode)}
+                      </Badge>
+                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                        {describeAiVisibility(resolvedTpl.blinding.aiVisibility)}
+                      </Badge>
+                      {resolvedTpl.reasonTaxonomy.enabled && (
+                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                          Reasons
+                        </Badge>
+                      )}
+                      {resolvedTpl.calibration.enabled && (
+                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                          Warmup
+                        </Badge>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
             <FormField
@@ -258,7 +348,7 @@ function CreateCampaignDialog({ onSuccess }: { onSuccess: () => void }) {
                   </FormControl>
                   <FormMessage />
                   <p className="text-xs text-muted-foreground">
-                    Choose carefully — the campaign type can't be changed after the campaign is created.
+                    Choose carefully: the campaign type cannot be changed after creation.
                   </p>
                 </FormItem>
               )}
@@ -842,54 +932,106 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Badge variant="outline" className="text-[11px] font-normal">
+            {describeScoringMode(resolveCampaignConfig(campaign.config).scoring.mode)}
+          </Badge>
+          <Badge variant="secondary" className="text-[11px] font-normal">
+            {describeAiVisibility(resolveCampaignConfig(campaign.config).blinding.aiVisibility)}
+          </Badge>
+          {resolveCampaignConfig(campaign.config).reasonTaxonomy.enabled && (
+            <Badge variant="secondary" className="text-[11px] font-normal">
+              Reasons{resolveCampaignConfig(campaign.config).reasonTaxonomy.requireReasonOnReject ? " (req)" : ""}
+            </Badge>
+          )}
+          {resolveCampaignConfig(campaign.config).calibration.enabled && (
+            <Badge variant="secondary" className="text-[11px] font-normal">
+              Warmup ({resolveCampaignConfig(campaign.config).calibration.warmupCount})
+            </Badge>
+          )}
+        </div>
+
         <div className="space-y-2">
           <div className="flex items-center justify-between text-sm">
             <span className="text-muted-foreground">Progress</span>
-            <span className="font-mono text-xs">
-              {campaign.reviewedPairs} / {campaign.totalPairs} pairs
+            <span className="font-mono text-xs tabular-nums">
+              {campaign.reviewedPairs} / {campaign.totalPairs} items
             </span>
           </div>
           <Progress value={progress} className="h-2" />
         </div>
 
-        <div className="flex items-center gap-2 pt-2 flex-wrap">
+        <div className="flex items-center gap-2 pt-1 flex-wrap">
           <Button
             variant="outline"
             size="sm"
-            className="gap-2"
+            className="gap-1.5"
             asChild
             data-testid={`button-upload-pairs-${campaign.id}`}
           >
             <Link href={`/admin/campaigns/${campaign.id}/upload`}>
-              <Upload className="w-4 h-4" />
-              Upload Pairs
+              <Upload className="w-3.5 h-3.5" />
+              Upload
             </Link>
           </Button>
-          {campaign.totalPairs > 0 && (
-            <>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                asChild
-                data-testid={`button-browse-${campaign.id}`}
-              >
-                <Link href={`/admin/campaigns/${campaign.id}/results`}>
-                  <Search className="w-4 h-4" />
-                  Browse
-                </Link>
-              </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                onClick={handleExport}
-                data-testid={`button-export-${campaign.id}`}
-              >
-                <Download className="w-4 h-4" />
-                Export
-              </Button>
-            </>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-browse-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/results`}>
+              <Search className="w-3.5 h-3.5" />
+              Results
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-adjudicate-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+              <Scale className="w-3.5 h-3.5" />
+              Adjudicate
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-report-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/report`}>
+              <FileBarChart2 className="w-3.5 h-3.5" />
+              Report
+            </Link>
+          </Button>
+          {campaign.status === "draft" && (
+            <Button
+              size="sm"
+              className="gap-1.5"
+              onClick={() => updateStatusMutation.mutate("active")}
+              data-testid={`button-activate-${campaign.id}`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              Activate
+            </Button>
+          )}
+          {campaign.status === "archived" && (
+            <Button
+              size="sm"
+              variant="secondary"
+              className="gap-1.5"
+              onClick={() => updateStatusMutation.mutate("active")}
+              data-testid={`button-restore-card-${campaign.id}`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restore
+            </Button>
           )}
         </div>
       </CardContent>
