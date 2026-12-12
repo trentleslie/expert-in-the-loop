@@ -583,20 +583,26 @@ export default function ReportPage() {
                         </TableRow>
                       );
                     })}
-                    {stats.dawidSkene.raters.length === 0 &&
-                      stats.sentinelSummary.map((s) => (
-                        <TableRow key={s.userId}>
-                          <TableCell className="text-xs font-medium text-[#0B152D]">
-                            {s.displayName || s.email || s.userId}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums text-xs">-</TableCell>
-                          <TableCell className="text-right font-mono tabular-nums text-xs">-</TableCell>
-                          <TableCell className="text-right font-mono tabular-nums text-xs">-</TableCell>
-                          <TableCell className="text-right font-mono tabular-nums text-xs">
-                            {s.correctSentinels}/{s.totalSentinels} ({formatPercent(s.accuracy, 0)})
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                    {(() => {
+                      const dsRaterIds = new Set(stats.dawidSkene.raters.map((r) => r.userId));
+                      return stats.sentinelSummary
+                        .filter((s) => !dsRaterIds.has(s.userId))
+                        .map((s) => (
+                          <TableRow key={s.userId}>
+                            <TableCell className="text-xs font-medium text-[#0B152D]">
+                              {s.displayName || s.email || s.userId}
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums text-xs">-</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums text-xs">-</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums text-xs">-</TableCell>
+                            <TableCell className="text-right font-mono tabular-nums text-xs">
+                              {s.totalSentinels > 0
+                                ? `${s.correctSentinels}/${s.totalSentinels} (${formatPercent(s.accuracy, 0)})`
+                                : "-"}
+                            </TableCell>
+                          </TableRow>
+                        ));
+                    })()}
                   </TableBody>
                 </Table>
               )}

@@ -146,7 +146,7 @@ export function CampaignSetupWizard({
     setSelectedTemplateId(template.id);
     const resolved = resolveCampaignConfig(template.config);
     setConfig(resolved);
-    if (!campaignType.trim() || campaignType === "biomapper_review") {
+    if (createdCampaign === null && (!campaignType.trim() || campaignType === "biomapper_review")) {
       setCampaignType(resolved.scoring.mode);
     }
   };
@@ -213,6 +213,13 @@ export function CampaignSetupWizard({
         return;
       }
       const schema = canDirectUploadTabular(preview.columns);
+      if (!schema.directUpload) {
+        setUploadError(
+          "This tabular file uses custom column headers that require manual column mapping. Skip upload here to create the campaign first, then import it on the Upload & Column Mapping page.",
+        );
+        setStagedUpload(null);
+        return;
+      }
       setStagedUpload({
         file,
         format: schema.detectedSchema,
@@ -252,6 +259,17 @@ export function CampaignSetupWizard({
           config: parsedCfg.data,
         });
         targetCampaign = await readJsonOrThrow<{ id: string; name: string }>(createRes);
+        setCreatedCampaign(targetCampaign);
+      } else {
+        await apiRequest("PATCH", `/api/campaigns/${targetCampaign.id}`, {
+          name: name.trim(),
+          description: description.trim() || null,
+          instructions: instructions.trim() || null,
+        });
+        await apiRequest("PUT", `/api/campaigns/${targetCampaign.id}/config`, {
+          config: parsedCfg.data,
+        });
+        targetCampaign = { ...targetCampaign, name: name.trim() };
         setCreatedCampaign(targetCampaign);
       }
 
@@ -320,6 +338,7 @@ export function CampaignSetupWizard({
 
   const handlePlanDraftChange = (values: StudyPlanValues) => {
     setLatestStudyPlan(values);
+    setSampleSizeResult(null);
   };
 
   const goToStep = (next: WizardStep) => {
@@ -510,10 +529,16 @@ export function CampaignSetupWizard({
                   id="wizard-campaign-type"
                   value={campaignType}
                   onChange={(e) => setCampaignType(e.target.value)}
+                  disabled={createdCampaign !== null}
                   maxLength={100}
                   placeholder="e.g., entity_resolution, cohort_harmonization"
                   data-testid="input-campaign-type"
                 />
+                {createdCampaign !== null && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Campaign type cannot be changed after the draft is created.
+                  </p>
+                )}
               </div>
             </div>
 

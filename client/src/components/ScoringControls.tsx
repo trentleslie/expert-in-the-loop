@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
@@ -296,6 +296,8 @@ function PartitionControls({
   hideEmbeddedSubmit?: boolean;
 }) {
   const [assign, setAssign] = useState<Record<string, number>>({});
+  const lastMemberKeyRef = useRef<string | null>(null);
+  const lastEmittedPartitionKeyRef = useRef<string | null>(null);
   const memberKey = JSON.stringify(members.map((m) => m.id));
   const partitionKey = JSON.stringify(partitionValue ?? null);
 
@@ -305,10 +307,18 @@ function PartitionControls({
       const g = nextAssign[m.id] ?? 0;
       (byGroup.get(g) ?? byGroup.set(g, []).get(g)!).push(m.id);
     }
-    return Array.from(byGroup.values());
+    return Array.from(byGroup.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, ids]) => ids);
   };
 
   useEffect(() => {
+    if (memberKey === lastMemberKeyRef.current && partitionKey === lastEmittedPartitionKeyRef.current) {
+      return;
+    }
+    lastMemberKeyRef.current = memberKey;
+    lastEmittedPartitionKeyRef.current = null;
+
     const initial: Record<string, number> = {};
     const hasHydratedValue = Boolean(partitionValue && partitionValue.length > 0);
     if (hasHydratedValue && partitionValue) {
@@ -324,7 +334,9 @@ function PartitionControls({
     setAssign(initial);
     // Only initialize parent draft when parent has not supplied a hydrated split
     if (!hasHydratedValue && members.length > 0) {
-      onPartitionChange?.(buildGroups(initial));
+      const initGroups = buildGroups(initial);
+      lastEmittedPartitionKeyRef.current = JSON.stringify(initGroups);
+      onPartitionChange?.(initGroups);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memberKey, partitionKey]);
@@ -343,8 +355,10 @@ function PartitionControls({
 
   const updateMemberGroup = (memberId: string, groupIdx: number) => {
     const nextAssign = { ...assign, [memberId]: groupIdx };
+    const nextGroups = buildGroups(nextAssign);
+    lastEmittedPartitionKeyRef.current = JSON.stringify(nextGroups);
     setAssign(nextAssign);
-    onPartitionChange?.(buildGroups(nextAssign));
+    onPartitionChange?.(nextGroups);
   };
 
   return (

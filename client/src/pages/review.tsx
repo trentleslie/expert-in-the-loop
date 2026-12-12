@@ -481,7 +481,16 @@ export default function ReviewPage() {
       }
       if (!activePair || isSubmitting) return;
 
-      if (e.key === "Enter" && draftVote) {
+      const isInteractiveFocused = Boolean(
+        activeEl &&
+          (activeTag === "BUTTON" ||
+            activeTag === "A" ||
+            activeEl.closest(
+              "button, a, [role='button'], [role='menuitem'], [role='option'], [role='checkbox'], [role='radio'], [role='switch'], [role='tab']",
+            )),
+      );
+
+      if (e.key === "Enter" && draftVote && !isInteractiveFocused) {
         e.preventDefault();
         handlePrimaryAction();
         return;
@@ -676,7 +685,7 @@ export default function ReviewPage() {
                   )}
                   <span className="text-border">|</span>
                   <span data-testid="text-progress" className="font-mono tabular-nums">
-                    Campaign consensus: {campaignReviewed}/{campaignTotal} ({campaignPct}%)
+                    Reviewed coverage: {campaignReviewed}/{campaignTotal} ({campaignPct}%)
                   </span>
                 </div>
               </div>

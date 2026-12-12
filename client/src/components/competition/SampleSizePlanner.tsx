@@ -34,6 +34,10 @@ function clampFloat(value: number, min: number, max: number, fallback: number): 
   return Math.min(max, Math.max(min, value));
 }
 
+function planValuesKey(values: StudyPlanValues): string {
+  return `${values.targetRaters}|${values.expectedAgreement}|${values.expectedPrevalence}|${values.desiredCiWidth}`;
+}
+
 export function SampleSizePlanner({
   initialValues,
   onPlanChange,
@@ -84,8 +88,18 @@ export function SampleSizePlanner({
   const [ciWidthDraft, setCiWidthDraft] = useState<string>(String(initCiWidth));
 
   const [result, setResult] = useState<SampleSizeResponse | null>(null);
+  const [computedForKey, setComputedForKey] = useState<string | null>(null);
+  const [activeRequestSeq, setActiveRequestSeq] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+
+  const invalidatePendingCalculation = () => {
+    requestSeqRef.current += 1;
+    setActiveRequestSeq(null);
+    setResult(null);
+    setComputedForKey(null);
+    setErrorMsg(null);
+  };
 
   const computeMutation = useMutation({
     mutationFn: async ({
@@ -101,12 +115,15 @@ export function SampleSizePlanner({
     },
     onSuccess: ({ data, seq, payload }) => {
       if (seq !== requestSeqRef.current) return;
+      setActiveRequestSeq(null);
       setResult(data);
+      setComputedForKey(planValuesKey(payload));
       setErrorMsg(null);
       onPlanChange?.(payload, data);
     },
     onError: (err: unknown, vars) => {
       if (vars.seq !== requestSeqRef.current) return;
+      setActiveRequestSeq(null);
       setErrorMsg(formatApiError(err, "Unable to compute sample size."));
     },
   });
@@ -152,6 +169,8 @@ export function SampleSizePlanner({
     onDraftChange?.(payload);
 
     const seq = ++requestSeqRef.current;
+    setActiveRequestSeq(seq);
+    setErrorMsg(null);
     computeMutation.mutate({ payload, seq });
   };
 
@@ -174,16 +193,61 @@ export function SampleSizePlanner({
       };
       onDraftChange?.(payload);
       const seq = ++requestSeqRef.current;
+      setActiveRequestSeq(seq);
+      setErrorMsg(null);
       computeMutation.mutate({ payload, seq });
+    } else {
+      invalidatePendingCalculation();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initKey]);
 
+  const isCalculating = activeRequestSeq !== null;
+  const resultMatchesCurrent = (() => {
+    if (!result || !computedForKey) return false;
+    if (
+      ratersDraft.trim() === "" ||
+      agreementDraft.trim() === "" ||
+      prevalenceDraft.trim() === "" ||
+      ciWidthDraft.trim() === ""
+    ) {
+      return false;
+    }
+    const r = Number(ratersDraft);
+    const a = Number(agreementDraft);
+    const p = Number(prevalenceDraft);
+    const c = Number(ciWidthDraft);
+    if (
+      !Number.isFinite(r) ||
+      !Number.isFinite(a) ||
+      !Number.isFinite(p) ||
+      !Number.isFinite(c) ||
+      r < 2 ||
+      r > 50 ||
+      Math.round(r) !== r ||
+      a < 0.05 ||
+      a > 0.99 ||
+      p < 0.05 ||
+      p > 0.95 ||
+      c < 0.02 ||
+      c > 0.8
+    ) {
+      return false;
+    }
+    return computedForKey === planValuesKey({
+      targetRaters: r,
+      expectedAgreement: a,
+      expectedPrevalence: p,
+      desiredCiWidth: c,
+    });
+  })();
+  const displayedResult = resultMatchesCurrent ? result : null;
+
   const targetMet =
-    result != null &&
+    displayedResult != null &&
     observedItems != null &&
     observedRaters != null &&
-    observedItems >= result.requiredItems &&
+    observedItems >= displayedResult.requiredItems &&
     observedRaters >= targetRaters;
 
   return (
@@ -218,6 +282,7 @@ export function SampleSizePlanner({
               step={1}
               value={ratersDraft}
               onChange={(e) => {
+                invalidatePendingCalculation();
                 const raw = e.target.value;
                 setRatersDraft(raw);
                 if (raw.trim() !== "") {
@@ -239,14 +304,18 @@ export function SampleSizePlanner({
                   ratersDraft.trim() === ""
                     ? targetRaters
                     : clampRaters(Number(ratersDraft));
-                setTargetRaters(next);
-                setRatersDraft(String(next));
-                onDraftChange?.({
+                const nextPlan: StudyPlanValues = {
                   targetRaters: next,
                   expectedAgreement,
                   expectedPrevalence,
                   desiredCiWidth,
-                });
+                };
+                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                  invalidatePendingCalculation();
+                }
+                setTargetRaters(next);
+                setRatersDraft(String(next));
+                onDraftChange?.(nextPlan);
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-raters"
@@ -264,6 +333,7 @@ export function SampleSizePlanner({
               step={0.05}
               value={agreementDraft}
               onChange={(e) => {
+                invalidatePendingCalculation();
                 const raw = e.target.value;
                 setAgreementDraft(raw);
                 if (raw.trim() !== "") {
@@ -284,14 +354,18 @@ export function SampleSizePlanner({
                   agreementDraft.trim() === ""
                     ? expectedAgreement
                     : clampFloat(Number(agreementDraft), 0.05, 0.99, expectedAgreement);
-                setExpectedAgreement(next);
-                setAgreementDraft(String(next));
-                onDraftChange?.({
+                const nextPlan: StudyPlanValues = {
                   targetRaters,
                   expectedAgreement: next,
                   expectedPrevalence,
                   desiredCiWidth,
-                });
+                };
+                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                  invalidatePendingCalculation();
+                }
+                setExpectedAgreement(next);
+                setAgreementDraft(String(next));
+                onDraftChange?.(nextPlan);
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-agreement"
@@ -309,6 +383,7 @@ export function SampleSizePlanner({
               step={0.05}
               value={prevalenceDraft}
               onChange={(e) => {
+                invalidatePendingCalculation();
                 const raw = e.target.value;
                 setPrevalenceDraft(raw);
                 if (raw.trim() !== "") {
@@ -329,14 +404,18 @@ export function SampleSizePlanner({
                   prevalenceDraft.trim() === ""
                     ? expectedPrevalence
                     : clampFloat(Number(prevalenceDraft), 0.05, 0.95, expectedPrevalence);
-                setExpectedPrevalence(next);
-                setPrevalenceDraft(String(next));
-                onDraftChange?.({
+                const nextPlan: StudyPlanValues = {
                   targetRaters,
                   expectedAgreement,
                   expectedPrevalence: next,
                   desiredCiWidth,
-                });
+                };
+                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                  invalidatePendingCalculation();
+                }
+                setExpectedPrevalence(next);
+                setPrevalenceDraft(String(next));
+                onDraftChange?.(nextPlan);
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-prevalence"
@@ -354,6 +433,7 @@ export function SampleSizePlanner({
               step={0.02}
               value={ciWidthDraft}
               onChange={(e) => {
+                invalidatePendingCalculation();
                 const raw = e.target.value;
                 setCiWidthDraft(raw);
                 if (raw.trim() !== "") {
@@ -374,14 +454,18 @@ export function SampleSizePlanner({
                   ciWidthDraft.trim() === ""
                     ? desiredCiWidth
                     : clampFloat(Number(ciWidthDraft), 0.02, 0.8, desiredCiWidth);
-                setDesiredCiWidth(next);
-                setCiWidthDraft(String(next));
-                onDraftChange?.({
+                const nextPlan: StudyPlanValues = {
                   targetRaters,
                   expectedAgreement,
                   expectedPrevalence,
                   desiredCiWidth: next,
-                });
+                };
+                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                  invalidatePendingCalculation();
+                }
+                setDesiredCiWidth(next);
+                setCiWidthDraft(String(next));
+                onDraftChange?.(nextPlan);
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-ci-width"
@@ -399,7 +483,7 @@ export function SampleSizePlanner({
                 className="text-2xl font-semibold font-mono tabular-nums text-[#113682]"
                 data-testid="text-ss-required-items"
               >
-                {result ? result.requiredItems : "-"}
+                {displayedResult ? displayedResult.requiredItems : "-"}
               </p>
             </div>
             <div className="h-8 w-px bg-border hidden sm:block" />
@@ -411,7 +495,7 @@ export function SampleSizePlanner({
                 className="text-2xl font-semibold font-mono tabular-nums text-[#0B152D]"
                 data-testid="text-ss-total-reviews"
               >
-                {result ? result.totalReviews : "-"}
+                {displayedResult ? displayedResult.totalReviews : "-"}
               </p>
             </div>
             {observedItems != null && observedRaters != null && (
@@ -442,11 +526,11 @@ export function SampleSizePlanner({
             variant="outline"
             size="sm"
             onClick={() => runCalculation()}
-            disabled={computeMutation.isPending}
+            disabled={isCalculating}
             className="gap-2 border-[#113682]/30 text-[#113682] hover:bg-[#113682]/5"
             data-testid="button-compute-sample-size"
           >
-            {computeMutation.isPending ? (
+            {isCalculating ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <Calculator className="w-4 h-4" />
@@ -455,8 +539,16 @@ export function SampleSizePlanner({
           </Button>
         </div>
 
-        {result?.notes && (
-          <p className="text-xs text-muted-foreground">{result.notes}</p>
+        {displayedResult?.notes ? (
+          <p className="text-xs text-muted-foreground">{displayedResult.notes}</p>
+        ) : (
+          displayedResult === null &&
+          !isCalculating &&
+          !errorMsg && (
+            <p className="text-xs text-muted-foreground" data-testid="text-ss-stale">
+              Inputs changed - click Recalculate to update
+            </p>
+          )
         )}
         {errorMsg && (
           <p className="text-xs text-[#E21C52]" data-testid="text-ss-error">
