@@ -30,8 +30,8 @@ import {
   exclusionVoteLabel,
   numericVoteLabel,
   partitionVoteLabel,
-  voteLabel,
 } from "@/lib/scoringLabels";
+import { formatTokenLabel, formatVoteSummary } from "@/lib/competitionCedar";
 import {
   assignmentToGroups,
   groupsToAssignment,
@@ -121,7 +121,7 @@ function VoteCard({
                   Score: {vote.scoreNumeric != null ? numericVoteLabel(scoring, vote.scoreNumeric) : "-"}
                 </Badge>
               ) : (
-                <Badge variant="secondary">{voteLabel(scoring, vote)}</Badge>
+                <Badge variant="secondary">{formatVoteSummary(scoring, vote)}</Badge>
               )}
               {campaignName && (
                 <Badge variant="outline" className="text-xs font-normal">
@@ -147,9 +147,9 @@ function VoteCard({
               </div>
               <div>
                 <p className="text-xs text-muted-foreground mb-1">Target</p>
-                <p className="text-sm line-clamp-2">{vote.pair.targetText || "(No match)"}</p>
+                <p className="text-sm line-clamp-2">{vote.pair.targetText || "(Unmapped / one-sided)"}</p>
                 <p className="text-xs font-mono text-muted-foreground mt-1">
-                  {isLoinc ? (
+                  {isLoinc && vote.pair.targetId ? (
                     <a
                       href={`https://loinc.org/${vote.pair.targetId}`}
                       target="_blank"
@@ -160,11 +160,20 @@ function VoteCard({
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   ) : (
-                    vote.pair.targetId
+                    vote.pair.targetId || "-"
                   )}
                 </p>
               </div>
             </div>
+            {vote.reasonCodes && vote.reasonCodes.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {vote.reasonCodes.map((code) => (
+                  <Badge key={code} variant="outline" className="text-[11px] font-normal">
+                    Reason: {formatTokenLabel(code)}
+                  </Badge>
+                ))}
+              </div>
+            )}
             {vote.expertSelectedCode && (
               <div className="mt-2">
                 <Badge variant="outline" className="text-xs">

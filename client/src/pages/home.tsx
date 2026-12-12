@@ -20,6 +20,9 @@ import {
   MoreVertical,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  TableProperties,
 } from "lucide-react";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
@@ -227,16 +230,58 @@ function CampaignCard({
           <EvidenceTierProgress campaign={campaign} progress={progress} />
         </div>
 
-        <Link href={`/review/${campaign.id}`}>
-          <Button
-            className="w-full gap-2"
-            disabled={campaign.status !== "active"}
-            data-testid={`button-review-campaign-${campaign.id}`}
-          >
-            Start Reviewing
-            <ArrowRight className="w-4 h-4" />
-          </Button>
-        </Link>
+        <div className="space-y-2">
+          <Link href={`/review/${campaign.id}`}>
+            <Button
+              className="w-full gap-2"
+              disabled={campaign.status !== "active"}
+              data-testid={`button-review-campaign-${campaign.id}`}
+            >
+              Start Reviewing
+              <ArrowRight className="w-4 h-4" />
+            </Button>
+          </Link>
+          {canManage && (
+            <div className="grid grid-cols-3 gap-1.5 pt-1">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs gap-1 px-2"
+                data-testid={`link-owner-results-${campaign.id}`}
+              >
+                <Link href={`/campaigns/${campaign.id}/results`}>
+                  <TableProperties className="w-3.5 h-3.5" />
+                  Results
+                </Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs gap-1 px-2"
+                data-testid={`link-owner-adjudicate-${campaign.id}`}
+              >
+                <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+                  <Scale className="w-3.5 h-3.5" />
+                  Adjudicate
+                </Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs gap-1 px-2"
+                data-testid={`link-owner-report-${campaign.id}`}
+              >
+                <Link href={`/campaigns/${campaign.id}/report`}>
+                  <FileBarChart2 className="w-3.5 h-3.5" />
+                  Report
+                </Link>
+              </Button>
+            </div>
+          )}
+        </div>
       </CardContent>
       {canManage && (
         <MembersDialog
@@ -425,7 +470,7 @@ export default function HomePage() {
                   <p className="text-sm text-muted-foreground text-center max-w-sm">
                     {isAdmin
                       ? "Create a campaign from Manage Campaigns, then share its link to invite reviewers."
-                      : "Open a campaign link shared by an owner to join it — your campaigns will show up here."}
+                      : "Open a campaign link shared by an owner to join it; your campaigns will appear here."}
                   </p>
                 </CardContent>
               </Card>

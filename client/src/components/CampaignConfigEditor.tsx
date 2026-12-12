@@ -12,9 +12,17 @@ import {
 import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { ScoringControls } from "@/components/ScoringControls";
 import {
+  AI_VISIBILITY_VALUES,
+  CONSENSUS_METHOD_VALUES,
+  DEFAULT_BIOMAPPER_REASON_CODES,
+  QUEUE_STRATEGY_VALUES,
   campaignConfigSchema,
   defaultNumericThresholds,
+  resolveCampaignConfig,
+  type AiVisibility,
   type CampaignConfig,
+  type ConsensusMethod,
+  type QueueStrategy,
   type ScoringMode,
 } from "@shared/campaignConfig";
 
@@ -224,12 +232,31 @@ export function CampaignConfigEditor({
     onChange({ ...value, scoring: restored });
   };
 
+  const resolved = resolveCampaignConfig(value);
+
   const setConsensus = (patch: Partial<CampaignConfig["consensus"]>) =>
     onChange({ ...value, consensus: { ...value.consensus, ...patch } });
   const setDisplay = (patch: Partial<CampaignConfig["display"]>) =>
     onChange({ ...value, display: { ...value.display, ...patch } });
   const setImport = (patch: Partial<CampaignConfig["import"]>) =>
     onChange({ ...value, import: { ...value.import, ...patch } });
+  const setBlinding = (patch: Partial<NonNullable<CampaignConfig["blinding"]>>) =>
+    onChange({
+      ...value,
+      blinding: { ...resolved.blinding, ...patch },
+    });
+  const setReasonTaxonomy = (patch: Partial<NonNullable<CampaignConfig["reasonTaxonomy"]>>) =>
+    onChange({
+      ...value,
+      reasonTaxonomy: { ...resolved.reasonTaxonomy, ...patch },
+    });
+  const setCalibration = (patch: Partial<NonNullable<CampaignConfig["calibration"]>>) =>
+    onChange({
+      ...value,
+      calibration: { ...resolved.calibration, ...patch },
+    });
+  const setQueueStrategy = (queueStrategy: QueueStrategy) =>
+    onChange({ ...value, queueStrategy });
 
   // Validation feedback from the shared schema (single source of truth).
   const issues = useMemo(() => {
@@ -538,6 +565,164 @@ export function CampaignConfigEditor({
         </div>
       </div>
 
+      {/* ---- Blinding & Cognitive Forcing (expanded) ---- */}
+      <div className="space-y-3 border border-border rounded-md p-3" data-testid="config-section-blinding">
+        <SectionHeading>Blinding &amp; Cognitive Forcing</SectionHeading>
+        <SectionDescription>
+          Control whether AI reasoning, confidence scores, and certificates are visible immediately, hidden completely, or revealed only after Stage 1 independent judgment.
+        </SectionDescription>
+        <RadioGroup
+          value={resolved.blinding.aiVisibility}
+          onValueChange={(v) => setBlinding({ aiVisibility: v as AiVisibility })}
+          className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+        >
+          {AI_VISIBILITY_VALUES.map((vis) => (
+            <label
+              key={vis}
+              htmlFor={`blinding-${vis}`}
+              className={`flex items-start gap-2 rounded-md border p-2.5 cursor-pointer text-xs ${
+                resolved.blinding.aiVisibility === vis
+                  ? "border-primary bg-primary/[0.04]"
+                  : "border-border"
+              }`}
+            >
+              <RadioGroupItem
+                value={vis}
+                id={`blinding-${vis}`}
+                data-testid={`radio-blinding-${vis}`}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-medium text-foreground">
+                  {vis === "always_show"
+                    ? "Always Show AI"
+                    : vis === "blind_ai"
+                      ? "Blind AI"
+                      : "Human-First Reveal"}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {vis === "always_show"
+                    ? "AI context shown upfront"
+                    : vis === "blind_ai"
+                      ? "AI fields stripped on wire"
+                      : "2-stage blind commit then reveal"}
+                </div>
+              </div>
+            </label>
+          ))}
+        </RadioGroup>
+        <div className="flex items-center justify-between pt-1">
+          <Label htmlFor="randomize-candidates" className="text-xs">
+            Randomize candidate option order per reviewer
+          </Label>
+          <Switch
+            id="randomize-candidates"
+            checked={resolved.blinding.randomizeCandidateOrder}
+            onCheckedChange={(c) => setBlinding({ randomizeCandidateOrder: c })}
+            data-testid="switch-randomize-candidates"
+          />
+        </div>
+      </div>
+
+      {/* ---- Reason Taxonomy & Calibration ---- */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="space-y-3 border border-border rounded-md p-3" data-testid="config-section-reasons">
+          <SectionHeading>Override Reason Taxonomy</SectionHeading>
+          <SectionDescription>
+            Capture structured SEMAPV-compatible reason codes when reviewers reject or override.
+          </SectionDescription>
+          <div className="flex items-center justify-between">
+            <Label htmlFor="reason-taxonomy-enabled" className="text-xs">
+              Enable reason codes ({resolved.reasonTaxonomy.codes.length} codes)
+            </Label>
+            <Switch
+              id="reason-taxonomy-enabled"
+              checked={resolved.reasonTaxonomy.enabled}
+              onCheckedChange={(c) =>
+                setReasonTaxonomy({
+                  enabled: c,
+                  codes:
+                    resolved.reasonTaxonomy.codes.length > 0
+                      ? resolved.reasonTaxonomy.codes
+                      : DEFAULT_BIOMAPPER_REASON_CODES,
+                })
+              }
+              data-testid="switch-reason-taxonomy-enabled"
+            />
+          </div>
+          {resolved.reasonTaxonomy.enabled && (
+            <div className="flex items-center justify-between">
+              <Label htmlFor="require-reason-reject" className="text-xs">
+                Require reason code on reject/disagree
+              </Label>
+              <Switch
+                id="require-reason-reject"
+                checked={resolved.reasonTaxonomy.requireReasonOnReject}
+                onCheckedChange={(c) => setReasonTaxonomy({ requireReasonOnReject: c })}
+                data-testid="switch-require-reason-reject"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-3 border border-border rounded-md p-3" data-testid="config-section-calibration">
+          <SectionHeading>Calibration &amp; Queue Order</SectionHeading>
+          <SectionDescription>
+            Serve warmup practice items first and control how live items are ordered.
+          </SectionDescription>
+          <div className="flex items-center justify-between">
+            <Label htmlFor="calibration-enabled" className="text-xs">
+              Enable calibration warmups
+            </Label>
+            <Switch
+              id="calibration-enabled"
+              checked={resolved.calibration.enabled}
+              onCheckedChange={(c) => setCalibration({ enabled: c })}
+              data-testid="switch-calibration-enabled"
+            />
+          </div>
+          {resolved.calibration.enabled && (
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="calibration-warmup-count" className="text-xs">
+                Warmup item count
+              </Label>
+              <Input
+                id="calibration-warmup-count"
+                type="number"
+                min={0}
+                max={20}
+                value={resolved.calibration.warmupCount}
+                onChange={(e) =>
+                  setCalibration({
+                    warmupCount: Math.min(20, Math.max(0, parseInt(e.target.value, 10) || 0)),
+                  })
+                }
+                className="w-20 h-8 text-xs font-mono"
+                data-testid="input-warmup-count"
+              />
+            </div>
+          )}
+          <div className="space-y-1">
+            <Label htmlFor="queue-strategy" className="text-xs">
+              Queue strategy
+            </Label>
+            <select
+              id="queue-strategy"
+              value={resolved.queueStrategy}
+              onChange={(e) => setQueueStrategy(e.target.value as QueueStrategy)}
+              className="w-full h-8 rounded-md border border-input bg-background px-2 text-xs"
+              data-testid="select-queue-strategy"
+            >
+              {QUEUE_STRATEGY_VALUES.map((q) => (
+                <option key={q} value={q}>
+                  {q.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
       {/* ---- Display Options (expanded) ---- */}
       <div className="space-y-3 border border-border rounded-md p-3">
         <SectionHeading>Display Options</SectionHeading>
@@ -591,11 +776,40 @@ export function CampaignConfigEditor({
 
       {/* ---- Consensus Thresholds (collapsed) ---- */}
       <CollapsibleSection
-        title="Consensus Thresholds"
-        description="How much agreement and how many votes decide a pair's evidence tier (confirmed / rejected / disputed)."
+        title="Consensus Thresholds & Method"
+        description="How much agreement, how many votes, and which estimation method decide an item's evidence tier."
         defaultOpen={false}
         testid="consensus"
       >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-1">
+          <div className="space-y-1">
+            <Label htmlFor="consensus-method">Consensus Method</Label>
+            <select
+              id="consensus-method"
+              value={resolved.consensus.method}
+              onChange={(e) => setConsensus({ method: e.target.value as ConsensusMethod })}
+              className="w-full h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+              data-testid="select-consensus-method"
+            >
+              {CONSENSUS_METHOD_VALUES.map((m) => (
+                <option key={m} value={m}>
+                  {m === "dawid_skene" ? "Dawid-Skene Latent Truth" : "Vote Percentage Threshold"}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center justify-between pt-5">
+            <Label htmlFor="include-unsure-alpha" className="text-xs">
+              Include unsure votes in alpha
+            </Label>
+            <Switch
+              id="include-unsure-alpha"
+              checked={resolved.consensus.includeUnsureInAlpha}
+              onCheckedChange={(c) => setConsensus({ includeUnsureInAlpha: c })}
+              data-testid="switch-include-unsure-alpha"
+            />
+          </div>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="space-y-1">
             <Label htmlFor="min-votes">Min votes</Label>
@@ -610,9 +824,7 @@ export function CampaignConfigEditor({
             <FieldError k="consensus.minVotes" />
             {value.consensus.minVotes >= 2 && (
               <p className="text-xs text-muted-foreground" data-testid="warning-min-votes">
-                Needs {value.consensus.minVotes} distinct reviewers per pair before
-                consensus is computed — with fewer active reviewers, pairs stay stuck
-                in review.
+                Needs {value.consensus.minVotes} distinct reviewers per item before consensus is computed; with fewer active reviewers, items remain in review.
               </p>
             )}
           </div>

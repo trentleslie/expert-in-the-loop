@@ -60,11 +60,18 @@ import {
   CheckCircle2,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
 } from "lucide-react";
 import type { Campaign, CampaignWithStats } from "@shared/schema";
 import { MembersDialog } from "@/components/MembersDialog";
 import { CampaignConfigEditor } from "@/components/CampaignConfigEditor";
-import { DEFAULT_CAMPAIGN_CONFIG, campaignConfigSchema, type CampaignConfig } from "@shared/campaignConfig";
+import { PresetLauncherPanel } from "@/components/competition/PresetLauncherPanel";
+import {
+  getAiVisibilityLabel,
+  getScoringModeLabel,
+} from "@/lib/competitionCedar";
+import { DEFAULT_CAMPAIGN_CONFIG, campaignConfigSchema, resolveCampaignConfig, type CampaignConfig } from "@shared/campaignConfig";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -842,55 +849,90 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
+        {(() => {
+          const resolvedCfg = resolveCampaignConfig(campaign.config);
+          return (
+            <div className="flex flex-wrap gap-1.5">
+              <Badge variant="secondary" className="text-[11px] font-normal">
+                {getScoringModeLabel(resolvedCfg.scoring.mode)}
+              </Badge>
+              <Badge variant="outline" className="text-[11px] font-normal">
+                {getAiVisibilityLabel(resolvedCfg.blinding.aiVisibility)}
+              </Badge>
+              {resolvedCfg.calibration.enabled && (
+                <Badge variant="outline" className="text-[11px] font-normal">
+                  Warmups: {resolvedCfg.calibration.warmupCount}
+                </Badge>
+              )}
+              {resolvedCfg.reasonTaxonomy.enabled && (
+                <Badge variant="outline" className="text-[11px] font-normal">
+                  {resolvedCfg.reasonTaxonomy.requireReasonOnReject
+                    ? "Reason required"
+                    : "Reasons enabled"}
+                </Badge>
+              )}
+            </div>
+          );
+        })()}
         <div className="space-y-2">
           <div className="flex items-center justify-between text-sm">
-            <span className="text-muted-foreground">Progress</span>
-            <span className="font-mono text-xs">
-              {campaign.reviewedPairs} / {campaign.totalPairs} pairs
+            <span className="text-muted-foreground">Consensus Progress</span>
+            <span className="font-mono text-xs tabular-nums">
+              {campaign.reviewedPairs} / {campaign.totalPairs} items
             </span>
           </div>
           <Progress value={progress} className="h-2" />
         </div>
 
-        <div className="flex items-center gap-2 pt-2 flex-wrap">
+        <div className="flex items-center gap-2 pt-1 flex-wrap">
           <Button
             variant="outline"
             size="sm"
-            className="gap-2"
+            className="gap-1.5"
             asChild
             data-testid={`button-upload-pairs-${campaign.id}`}
           >
             <Link href={`/admin/campaigns/${campaign.id}/upload`}>
-              <Upload className="w-4 h-4" />
-              Upload Pairs
+              <Upload className="w-3.5 h-3.5" />
+              Upload
             </Link>
           </Button>
-          {campaign.totalPairs > 0 && (
-            <>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                asChild
-                data-testid={`button-browse-${campaign.id}`}
-              >
-                <Link href={`/admin/campaigns/${campaign.id}/results`}>
-                  <Search className="w-4 h-4" />
-                  Browse
-                </Link>
-              </Button>
-              <Button 
-                variant="outline" 
-                size="sm" 
-                className="gap-2" 
-                onClick={handleExport}
-                data-testid={`button-export-${campaign.id}`}
-              >
-                <Download className="w-4 h-4" />
-                Export
-              </Button>
-            </>
-          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-browse-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/results`}>
+              <Search className="w-3.5 h-3.5" />
+              Results
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-adjudicate-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+              <Scale className="w-3.5 h-3.5" />
+              Adjudicate
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            asChild
+            data-testid={`button-report-${campaign.id}`}
+          >
+            <Link href={`/campaigns/${campaign.id}/report`}>
+              <FileBarChart2 className="w-3.5 h-3.5" />
+              Report
+            </Link>
+          </Button>
         </div>
       </CardContent>
       <EditConfigDialog
@@ -944,12 +986,15 @@ export default function AdminCampaigns() {
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div>
             <h1 className="text-2xl font-semibold text-foreground">Campaign Management</h1>
-            <p className="text-muted-foreground">
-              Create, manage, and monitor validation campaigns
+            <p className="text-sm text-muted-foreground">
+              Launch from validated presets or customize scoring, blinding, calibration, and uploads
             </p>
           </div>
           <CreateCampaignDialog onSuccess={handleRefresh} />
         </div>
+
+        {/* Cedar One-Click Preset Launchers */}
+        <PresetLauncherPanel onCreated={handleRefresh} />
 
         {isLoading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

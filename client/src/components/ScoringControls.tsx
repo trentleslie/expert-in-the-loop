@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Slider } from "@/components/ui/slider";
-import { ThumbsUp, ThumbsDown, HelpCircle, Loader2 } from "lucide-react";
+import { ThumbsUp, ThumbsDown, HelpCircle, Loader2, ShieldCheck, Sparkles } from "lucide-react";
 import type { CampaignConfig } from "@shared/campaignConfig";
 import type { PairMember } from "@shared/members";
 import {
@@ -12,47 +13,39 @@ import {
   type CertificateVotePayload,
   type SssomVoteValue,
 } from "@shared/schema";
+import { formatStructuredEntries, formatTokenLabel } from "@/lib/competitionCedar";
 
 /**
- * Config-driven scoring controls for the review UI.
- *
- * Renders binary or numeric scoring controls based on `config.scoring.mode`.
- * All labels (binary positive/negative/neutral, numeric per-value) come from the
- * campaign config — nothing is hardcoded here. The mode switch is structured so a
- * future third scoring mode is additive (extend the union, add a branch).
+ * Config-driven scoring controls for the Cedar Triage Cockpit.
+ * Renders all 7 scoring modes from campaign config with accessible names
+ * and clean Phenome Health light-first styling.
  */
 
 export type BinaryValue = "match" | "no_match" | "unsure";
 
-/** A member variable the reviewer can flag as not-belonging (exclusion mode). */
 export type ExclusionMember = { id: string; text: string };
 
 type ScoringConfig = CampaignConfig["scoring"];
 
-/** A member variable the reviewer partitions into a concept group (partition mode). */
 export type PartitionMember = PairMember;
 
 type ScoringControlsProps = {
   scoring: ScoringConfig;
   isSubmitting?: boolean;
+  requireReasonOnReject?: boolean;
+  stageActionLabel?: string;
 } & (
   | {
       mode?: never;
-      // Binary selection
       binaryValue?: BinaryValue | null;
       onBinarySelect: (value: BinaryValue) => void;
-      // Numeric selection
       numericValue?: number | null;
       onNumericSelect: (value: number) => void;
-      // Partition selection: the members to group + the submit callback (groups = a partition of ids).
       members?: PartitionMember[];
       onPartitionSelect: (groups: string[][]) => void;
-      // Exclusion mode: selection state is lifted to the review page (checkboxes live in the
-      // left entity card). These are a controlled readout + the submit trigger.
       exclusionMemberCount?: number;
       exclusionExcludedCount?: number;
       onExclusionSubmit?: () => void;
-      // BioMapper modes
       candidates?: CandidateOption[] | null;
       candidateValue?: CandidateVotePayload | null;
       onCandidateSelect?: (payload: CandidateVotePayload) => void;
@@ -64,55 +57,58 @@ type ScoringControlsProps = {
     }
 );
 
-// Group labels A, B, C … (maxGroups <= 26, enforced by campaignConfig).
 const GROUP_LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
-
-// Threshold at/below which numeric scales render as a button row rather than a
-// slider. Larger ranges become unwieldy as buttons, so they get a slider.
 const MAX_BUTTONS = 10;
 
 function BinaryControls({
   labels,
   onSelect,
   isSubmitting,
+  requireReasonOnReject,
 }: {
   labels: { positive: string; negative: string; neutral: string };
   onSelect: (value: BinaryValue) => void;
   isSubmitting?: boolean;
+  requireReasonOnReject?: boolean;
 }) {
   return (
     <div className="flex items-center justify-center gap-3 flex-wrap">
       <Button
         size="lg"
         variant="outline"
-        className="h-14 px-6 gap-2"
+        className="h-12 px-5 gap-2 border-destructive/40 text-destructive hover:bg-destructive/5"
         onClick={() => onSelect("no_match")}
         disabled={isSubmitting}
         data-testid="button-no-match"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <ThumbsDown className="w-5 h-5" />}
-        {labels.negative}
+        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ThumbsDown className="w-4 h-4" />}
+        <span>{labels.negative}</span>
+        {requireReasonOnReject && (
+          <span className="text-[10px] font-medium uppercase tracking-wide opacity-80">
+            (reason)
+          </span>
+        )}
       </Button>
       <Button
         size="lg"
         variant="secondary"
-        className="h-14 px-6 gap-2"
+        className="h-12 px-5 gap-2"
         onClick={() => onSelect("unsure")}
         disabled={isSubmitting}
         data-testid="button-unsure"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <HelpCircle className="w-5 h-5" />}
-        {labels.neutral}
+        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <HelpCircle className="w-4 h-4" />}
+        <span>{labels.neutral}</span>
       </Button>
       <Button
         size="lg"
-        className="h-14 px-6 gap-2"
+        className="h-12 px-6 gap-2"
         onClick={() => onSelect("match")}
         disabled={isSubmitting}
         data-testid="button-yes-match"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : <ThumbsUp className="w-5 h-5" />}
-        {labels.positive}
+        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ThumbsUp className="w-4 h-4" />}
+        <span>{labels.positive}</span>
       </Button>
     </div>
   );
@@ -146,12 +142,12 @@ function NumericControls({
               key={score}
               size="lg"
               variant={value === score ? "default" : "outline"}
-              className="h-14 w-14 text-lg font-semibold"
+              className="h-12 w-12 text-base font-semibold font-mono tabular-nums"
               onClick={() => onSelect(score)}
               disabled={isSubmitting}
               data-testid={`button-score-${score}`}
             >
-              {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : score}
+              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : score}
             </Button>
           ))}
         </div>
@@ -161,7 +157,7 @@ function NumericControls({
               .filter((n) => labelFor(n))
               .map((n) => (
                 <span key={n} data-testid={`label-score-${n}`}>
-                  {n} = {labelFor(n)}
+                  <strong className="font-mono">{n}</strong> = {labelFor(n)}
                 </span>
               ))}
           </div>
@@ -170,11 +166,16 @@ function NumericControls({
     );
   }
 
-  // Large range: slider. Track the dragged value locally and only COMMIT the
-  // vote on release (onValueCommit) — wiring onValueChange straight to onSelect
-  // re-fired the confirmation dialog on every drag tick (finding #15). Reset to
-  // the parent's value when it changes (e.g. after a vote resets the form).
-  return <NumericSlider min={min} max={max} labelFor={labelFor} value={value} onSelect={onSelect} isSubmitting={isSubmitting} />;
+  return (
+    <NumericSlider
+      min={min}
+      max={max}
+      labelFor={labelFor}
+      value={value}
+      onSelect={onSelect}
+      isSubmitting={isSubmitting}
+    />
+  );
 }
 
 function NumericSlider({
@@ -200,7 +201,7 @@ function NumericSlider({
   return (
     <div className="space-y-4 max-w-xl mx-auto px-2">
       <div className="flex items-center justify-center gap-3">
-        <span className="text-3xl font-semibold tabular-nums" data-testid="numeric-slider-value">
+        <span className="text-3xl font-semibold font-mono tabular-nums" data-testid="numeric-slider-value">
           {pending}
         </span>
         {labelFor(pending) && (
@@ -233,16 +234,15 @@ function PartitionControls({
   maxGroups,
   onSubmit,
   isSubmitting,
+  stageActionLabel,
 }: {
   members: PartitionMember[];
   maxGroups: number;
   onSubmit: (groups: string[][]) => void;
   isSubmitting?: boolean;
+  stageActionLabel?: string;
 }) {
-  // member id -> group index (0-based). Default: all in group 0 ⇒ "one concept" (coherent).
   const [assign, setAssign] = useState<Record<string, number>>({});
-  // Reset only when the SET of members changes (a new pair), never on a parent rerender: keying
-  // on the array identity would wipe the reviewer's grouping every time the page rerenders.
   const memberKey = JSON.stringify(members.map((m) => m.id));
   useEffect(() => {
     setAssign(Object.fromEntries(members.map((m) => [m.id, 0])));
@@ -252,12 +252,11 @@ function PartitionControls({
   if (members.length === 0) {
     return (
       <p className="text-sm text-muted-foreground text-center" data-testid="partition-no-members">
-        No member variables to group (this pair has no <code>sourceMetadata.members</code>).
+        No member variables to group (this item has no member list).
       </p>
     );
   }
 
-  // Show every group in use + one spare slot to split into (bounded by maxGroups).
   const highest = Math.max(0, ...members.map((m) => assign[m.id] ?? 0));
   const groupCount = Math.min(maxGroups, highest + 2);
   const distinct = new Set(members.map((m) => assign[m.id] ?? 0)).size;
@@ -268,20 +267,19 @@ function PartitionControls({
       const g = assign[m.id] ?? 0;
       (byGroup.get(g) ?? byGroup.set(g, []).get(g)!).push(m.id);
     }
-    onSubmit(Array.from(byGroup.values())); // groups with no members are never created
+    onSubmit(Array.from(byGroup.values()));
   };
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground text-center">
-        Tag each variable with the concept it belongs to. Keep them all in group A if they are ONE concept;
-        move any that measure a different concept into another group.
+      <p className="text-xs text-muted-foreground">
+        Assign each member variable to a concept group. Keep all in Group A if they represent one coherent concept, or split distinct concepts into B, C, and beyond.
       </p>
-      <div className="space-y-2">
+      <div className="space-y-2 max-h-[38vh] overflow-y-auto pr-1">
         {members.map((m) => (
           <div
             key={m.id}
-            className="flex items-start gap-3 rounded-md border p-2"
+            className="flex items-start gap-3 rounded-md border border-border bg-card p-2.5"
             data-testid={`partition-member-${m.id}`}
           >
             <div className="flex gap-1 flex-wrap pt-0.5 shrink-0">
@@ -289,8 +287,9 @@ function PartitionControls({
                 <Button
                   key={g}
                   size="sm"
+                  type="button"
                   variant={(assign[m.id] ?? 0) === g ? "default" : "outline"}
-                  className="h-7 w-7 p-0 text-xs font-semibold"
+                  className="h-7 w-7 p-0 text-xs font-semibold font-mono"
                   onClick={() => setAssign((a) => ({ ...a, [m.id]: g }))}
                   disabled={isSubmitting}
                   data-testid={`partition-${m.id}-group-${g}`}
@@ -299,69 +298,81 @@ function PartitionControls({
                 </Button>
               ))}
             </div>
-            <span className="text-sm leading-snug">{m.text}</span>
+            <div className="min-w-0 flex-1">
+              <span className="text-sm leading-snug text-foreground block">{m.text}</span>
+              <span className="text-[11px] font-mono text-muted-foreground">{m.id}</span>
+            </div>
           </div>
         ))}
       </div>
-      <div className="flex items-center justify-center gap-4">
-        <span className="text-xs text-muted-foreground" data-testid="partition-group-count">
-          {distinct === 1 ? "One concept" : `${distinct} distinct concepts`}
-        </span>
+      <div className="flex items-center justify-between gap-4 pt-1 flex-wrap">
+        <Badge
+          variant={distinct === 1 ? "secondary" : "destructive"}
+          data-testid="partition-group-count"
+        >
+          {distinct === 1 ? "One coherent concept" : `Over-merge: ${distinct} distinct concepts`}
+        </Badge>
         <Button
           size="lg"
-          className="h-12 px-6"
+          className="h-11 px-6"
           onClick={submit}
           disabled={isSubmitting}
           data-testid="button-submit-partition"
         >
-          {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : "Submit grouping"}
+          {isSubmitting ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            stageActionLabel || "Submit Grouping"
+          )}
         </Button>
       </div>
     </div>
   );
 }
 
-/**
- * The exclusion verdict + Submit bar. The per-member checkboxes live in the review page's
- * LEFT entity card (the approved two-column layout), so selection state is lifted there; this
- * control is a thin, fully-controlled readout of that state. `memberCount === 0` ⇒ nothing to
- * submit (a degenerate pair or the admin preview).
- */
 function ExclusionControls({
   memberCount,
   excludedCount,
   onSubmit,
   isSubmitting,
+  stageActionLabel,
 }: {
   memberCount: number;
   excludedCount: number;
   onSubmit: () => void;
   isSubmitting?: boolean;
+  stageActionLabel?: string;
 }) {
   if (memberCount === 0) {
     return (
       <p className="text-sm text-muted-foreground text-center" data-testid="exclusion-no-members">
-        No member variables to review (this pair has no <code>sourceMetadata.members</code>).
+        No member variables to review (this item has no member list).
       </p>
     );
   }
 
   return (
-    <div className="flex items-center justify-center gap-4">
+    <div className="flex items-center justify-between gap-4 flex-wrap">
       <span
-        className={`text-sm ${excludedCount === 0 ? "text-muted-foreground" : "text-destructive font-medium"}`}
+        className={`text-sm font-medium ${excludedCount === 0 ? "text-muted-foreground" : "text-destructive"}`}
         data-testid="exclusion-verdict"
       >
-        {excludedCount === 0 ? "One concept" : `Over-merge — ${excludedCount} flagged`}
+        {excludedCount === 0
+          ? "One coherent concept (0 flagged)"
+          : `Over-merge: ${excludedCount} flagged`}
       </span>
       <Button
         size="lg"
-        className="h-12 px-6"
+        className="h-11 px-6"
         onClick={onSubmit}
         disabled={isSubmitting}
         data-testid="button-submit-exclusion"
       >
-        {isSubmitting ? <Loader2 className="w-5 h-5 animate-spin" /> : "Submit"}
+        {isSubmitting ? (
+          <Loader2 className="w-4 h-4 animate-spin" />
+        ) : (
+          stageActionLabel || "Submit Exclusion Verdict"
+        )}
       </Button>
     </div>
   );
@@ -372,17 +383,20 @@ function CandidateSelectionControls({
   value,
   onSelect,
   isSubmitting,
+  requireReasonOnReject,
 }: {
   candidates: CandidateOption[];
   value?: CandidateVotePayload | null;
   onSelect?: (payload: CandidateVotePayload) => void;
   isSubmitting?: boolean;
+  requireReasonOnReject?: boolean;
 }) {
+  const rejectDispositions = new Set(["none_match", "mixture", "unmappable"]);
   return (
     <div className="space-y-3" data-testid="controls-candidate-selection">
-      {candidates.length > 0 && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {candidates.map((cand) => {
+      {candidates.length > 0 ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {candidates.map((cand, idx) => {
             const isSelected =
               value?.disposition === "selected" && value.selectedId === cand.id;
             return (
@@ -390,34 +404,62 @@ function CandidateSelectionControls({
                 key={cand.id}
                 type="button"
                 variant={isSelected ? "default" : "outline"}
-                className="h-auto py-2 px-3 justify-between text-left"
+                className="h-auto py-2.5 px-3.5 justify-between items-start text-left gap-2"
                 onClick={() => onSelect?.({ selectedId: cand.id, disposition: "selected" })}
                 disabled={isSubmitting || !onSelect}
                 data-testid={`button-candidate-${cand.id}`}
               >
-                <span className="truncate font-medium">{cand.label || cand.id}</span>
-                <span className="ml-2 font-mono text-xs opacity-80 shrink-0">
-                  {cand.id}
-                </span>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-mono opacity-70">#{idx + 1}</span>
+                    <span className="font-medium text-sm truncate">{cand.label || cand.id}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px] opacity-80">
+                    <span className="font-mono">{cand.id}</span>
+                    {cand.dataset && <span>({cand.dataset})</span>}
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  {cand.score != null && Number.isFinite(cand.score) && (
+                    <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-muted text-foreground">
+                      {(cand.score <= 1 ? cand.score * 100 : cand.score).toFixed(0)}%
+                    </span>
+                  )}
+                  {cand.isChosen && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-primary">
+                      <Sparkles className="w-3 h-3" />
+                      AI pick
+                    </span>
+                  )}
+                </div>
               </Button>
             );
           })}
         </div>
+      ) : (
+        <p className="text-xs text-muted-foreground text-center">
+          No ranked candidates listed for this item. Choose a disposition below.
+        </p>
       )}
-      <div className="flex flex-wrap items-center justify-center gap-2">
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
         {(["none_match", "mixture", "unmappable", "unsure"] as const).map((disp) => {
           const isSelected = value?.disposition === disp;
+          const needsReason = requireReasonOnReject && rejectDispositions.has(disp);
           return (
             <Button
               key={disp}
               type="button"
               variant={isSelected ? "default" : "secondary"}
               size="sm"
+              className="gap-1.5"
               onClick={() => onSelect?.({ selectedId: null, disposition: disp })}
               disabled={isSubmitting || !onSelect}
               data-testid={`button-disposition-${disp}`}
             >
-              {disp.replace("_", " ")}
+              <span>{formatTokenLabel(disp)}</span>
+              {needsReason && (
+                <span className="text-[10px] opacity-75">(reason)</span>
+              )}
             </Button>
           );
         })}
@@ -431,11 +473,13 @@ function SssomRelationControls({
   value,
   onSelect,
   isSubmitting,
+  requireReasonOnReject,
 }: {
   exactOnly: boolean;
   value?: SssomVoteValue | null;
   onSelect?: (value: SssomVoteValue) => void;
   isSubmitting?: boolean;
+  requireReasonOnReject?: boolean;
 }) {
   const options: readonly SssomVoteValue[] = exactOnly
     ? ["exactMatch", "no_match", "unsure"]
@@ -443,18 +487,30 @@ function SssomRelationControls({
   return (
     <div className="flex flex-wrap items-center justify-center gap-2" data-testid="controls-sssom-relation">
       {options.map((rel) => {
-        const isSelected = value != null ? value === rel : rel === "exactMatch";
+        const isSelected = value != null ? value === rel : false;
+        const isNoMatch = rel === "no_match";
         return (
           <Button
             key={rel}
             type="button"
-            variant={value != null ? (isSelected ? "default" : "outline") : rel === "exactMatch" ? "default" : "outline"}
-            className="h-10 px-4"
+            variant={
+              isSelected
+                ? "default"
+                : rel === "exactMatch" && value == null
+                  ? "default"
+                  : "outline"
+            }
+            className={`h-10 px-4 gap-1.5 ${
+              isNoMatch && !isSelected ? "border-destructive/40 text-destructive hover:bg-destructive/5" : ""
+            }`}
             onClick={() => onSelect?.(rel)}
             disabled={isSubmitting || !onSelect}
             data-testid={`button-sssom-${rel}`}
           >
-            {rel}
+            <span className="font-mono text-xs">{rel}</span>
+            {isNoMatch && requireReasonOnReject && (
+              <span className="text-[10px] opacity-80">(reason)</span>
+            )}
           </Button>
         );
       })}
@@ -467,40 +523,55 @@ function CertificateReviewControls({
   value,
   onSelect,
   isSubmitting,
+  requireReasonOnReject,
 }: {
   certificate?: Record<string, unknown> | null;
   value?: CertificateVotePayload | null;
   onSelect?: (payload: CertificateVotePayload) => void;
   isSubmitting?: boolean;
+  requireReasonOnReject?: boolean;
 }) {
-  const entries = certificate ? Object.entries(certificate) : [];
+  const entries = formatStructuredEntries(certificate, { maxEntries: 12 });
+  const rejectVerdicts = new Set(["wrong_node", "missing_evidence"]);
+
   return (
     <div className="space-y-3" data-testid="controls-certificate-review">
       <div
-        className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1.5"
+        className="rounded-md border border-border bg-muted/30 p-3.5 text-xs space-y-2"
         data-testid="card-resolution-certificate"
       >
-        <div className="font-semibold text-foreground">Resolution Certificate Evidence</div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-primary" />
+            Resolution Certificate Evidence
+          </span>
+          {entries.length > 0 && (
+            <Badge variant="outline" className="text-[11px] font-mono">
+              {entries.length} fields
+            </Badge>
+          )}
+        </div>
         {entries.length > 0 ? (
-          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-            {entries.map(([k, v]) => (
-              <div key={k} className="flex items-baseline gap-1.5">
-                <dt className="font-mono text-muted-foreground">{k}:</dt>
-                <dd className="text-foreground break-all">
-                  {typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")}
+          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+            {entries.map((entry) => (
+              <div key={entry.key} className="flex items-baseline gap-1.5 min-w-0">
+                <dt className="text-muted-foreground font-medium shrink-0">{entry.label}:</dt>
+                <dd className="text-foreground break-words min-w-0 font-mono text-[11px]">
+                  {entry.value}
                 </dd>
               </div>
             ))}
           </dl>
         ) : (
           <p className="text-muted-foreground">
-            No certificate payload available yet (may be hidden until Stage 1 commitment in blinded mode).
+            Certificate evidence is locked until Stage 1 commitment (or not attached to this item).
           </p>
         )}
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
         {CERTIFICATE_VERDICT_VALUES.map((verdict) => {
           const isSelected = value?.verdict === verdict;
+          const isReject = rejectVerdicts.has(verdict);
           const preservedSuggestedId =
             value?.suggestedId && (verdict === "wrong_node" || verdict === value.verdict)
               ? value.suggestedId
@@ -509,8 +580,16 @@ function CertificateReviewControls({
             <Button
               key={verdict}
               type="button"
-              variant={value != null ? (isSelected ? "default" : "outline") : verdict === "confirmed" ? "default" : "outline"}
-              className="h-10 px-4"
+              variant={
+                isSelected
+                  ? "default"
+                  : verdict === "confirmed" && value == null
+                    ? "default"
+                    : "outline"
+              }
+              className={`h-10 px-4 gap-1.5 ${
+                isReject && !isSelected ? "border-destructive/40 text-destructive hover:bg-destructive/5" : ""
+              }`}
               onClick={() =>
                 onSelect?.(
                   preservedSuggestedId != null
@@ -521,7 +600,10 @@ function CertificateReviewControls({
               disabled={isSubmitting || !onSelect}
               data-testid={`button-certificate-${verdict}`}
             >
-              {verdict.replace("_", " ")}
+              <span>{formatTokenLabel(verdict)}</span>
+              {isReject && requireReasonOnReject && (
+                <span className="text-[10px] opacity-80">(reason)</span>
+              )}
             </Button>
           );
         })}
@@ -530,7 +612,13 @@ function CertificateReviewControls({
   );
 }
 
-export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringControlsProps) {
+export function ScoringControls({
+  scoring,
+  isSubmitting,
+  requireReasonOnReject,
+  stageActionLabel,
+  ...handlers
+}: ScoringControlsProps) {
   switch (scoring.mode) {
     case "binary":
       return (
@@ -538,6 +626,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           labels={scoring.binary.labels}
           onSelect={handlers.onBinarySelect}
           isSubmitting={isSubmitting}
+          requireReasonOnReject={requireReasonOnReject}
         />
       );
     case "numeric":
@@ -558,6 +647,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           maxGroups={scoring.partition.maxGroups}
           onSubmit={handlers.onPartitionSelect}
           isSubmitting={isSubmitting}
+          stageActionLabel={stageActionLabel}
         />
       );
     case "exclusion":
@@ -567,6 +657,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           excludedCount={handlers.exclusionExcludedCount ?? 0}
           onSubmit={handlers.onExclusionSubmit ?? (() => {})}
           isSubmitting={isSubmitting}
+          stageActionLabel={stageActionLabel}
         />
       );
     case "candidate_selection":
@@ -576,6 +667,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           value={handlers.candidateValue}
           onSelect={handlers.onCandidateSelect}
           isSubmitting={isSubmitting}
+          requireReasonOnReject={requireReasonOnReject}
         />
       );
     case "sssom_relation":
@@ -585,6 +677,7 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           value={handlers.sssomValue}
           onSelect={handlers.onSssomSelect}
           isSubmitting={isSubmitting}
+          requireReasonOnReject={requireReasonOnReject}
         />
       );
     case "certificate_review":
@@ -594,10 +687,10 @@ export function ScoringControls({ scoring, isSubmitting, ...handlers }: ScoringC
           value={handlers.certificateValue}
           onSelect={handlers.onCertificateSelect}
           isSubmitting={isSubmitting}
+          requireReasonOnReject={requireReasonOnReject}
         />
       );
     default: {
-      // Exhaustiveness guard: a new scoring mode must add a branch above.
       const _exhaustive: never = scoring;
       return _exhaustive;
     }

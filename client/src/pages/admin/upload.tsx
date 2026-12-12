@@ -38,9 +38,15 @@ import {
   AlertCircle,
   CheckCircle2,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import type { Campaign, ImportTemplate } from "@shared/schema";
-import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
+import {
+  analyzeUploadedContent,
+  formatTokenLabel,
+  getItemShapeLabel,
+  type UploadAnalysis,
+} from "@/lib/competitionCedar";
 import {
   ColumnMapper,
   type ColumnMappings,
@@ -313,13 +319,19 @@ function FileUploadStep({
   file,
   parsedData,
   delimiter,
+  analysis,
+  importing,
   onFileChange,
+  onDirectImport,
   onNext,
 }: {
   file: File | null;
   parsedData: ParsedData | null;
   delimiter: "," | "\t";
+  analysis: UploadAnalysis | null;
+  importing: boolean;
   onFileChange: (file: File | null) => void;
+  onDirectImport: () => void;
   onNext: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -390,6 +402,58 @@ function FileUploadStep({
         )}
       </div>
 
+      {/* Auto-Detected BioMapper / Structured Bundle Summary */}
+      {file && analysis && analysis.canDirectImport && (
+        <Card className="border-primary/40 bg-primary/[0.02]" data-testid="card-auto-map-summary">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-primary" />
+                <span className="text-sm font-semibold text-foreground">
+                  Auto-Mapped Format Ready
+                </span>
+                <Badge variant="default" className="font-mono text-xs" data-testid="badge-detected-format">
+                  {analysis.detectedFormat}
+                </Badge>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-muted-foreground">
+                {analysis.pairs.length} item{analysis.pairs.length === 1 ? "" : "s"} detected
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {Object.entries(analysis.shapeCounts).map(([shape, count]) => (
+                <Badge key={shape} variant="secondary" className="text-xs font-normal">
+                  {getItemShapeLabel(shape)}: <strong className="ml-1 font-mono">{count}</strong>
+                </Badge>
+              ))}
+              {analysis.warmupCount > 0 && (
+                <Badge variant="outline" className="text-xs">
+                  Warmups: {analysis.warmupCount}
+                </Badge>
+              )}
+              {analysis.sentinelCount > 0 && (
+                <Badge variant="outline" className="text-xs">
+                  Sentinels: {analysis.sentinelCount}
+                </Badge>
+              )}
+              {analysis.certificateCount > 0 && (
+                <Badge variant="outline" className="text-xs">
+                  Certificates: {analysis.certificateCount}
+                </Badge>
+              )}
+              {analysis.candidateItemCount > 0 && (
+                <Badge variant="outline" className="text-xs">
+                  Ranked Candidates: {analysis.candidateItemCount}
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Fields such as item shape, candidates, certificates, warmups, sentinels, confidence, and resolution layer will be preserved automatically.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* File preview */}
       {file && parsedData && parsedData.rows.length > 0 && (
         <FilePreview
@@ -409,17 +473,50 @@ function FileUploadStep({
         </div>
       )}
 
-      {/* Next button */}
-      <div className="flex justify-end">
-        <Button
-          onClick={onNext}
-          disabled={!file || !parsedData || parsedData.rows.length === 0}
-          className="gap-2"
-          data-testid="button-next-to-mapping"
-        >
-          Continue to Mapping
-          <ArrowRight className="w-4 h-4" />
-        </Button>
+      {/* Action buttons */}
+      <div className="flex items-center justify-end gap-3 flex-wrap">
+        {file && parsedData && parsedData.rows.length > 0 && analysis?.kind === "delimited" && (
+          <Button
+            variant="outline"
+            onClick={onNext}
+            disabled={importing}
+            className="gap-2"
+            data-testid="button-next-to-mapping"
+          >
+            Customize Column Mapping
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        )}
+        {analysis?.canDirectImport ? (
+          <Button
+            onClick={onDirectImport}
+            disabled={!file || importing}
+            className="gap-2"
+            data-testid="button-direct-import"
+          >
+            {importing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Importing...
+              </>
+            ) : (
+              <>
+                <Upload className="w-4 h-4" />
+                Import {analysis.pairs.length} Items (Auto-Mapped)
+              </>
+            )}
+          </Button>
+        ) : (
+          <Button
+            onClick={onNext}
+            disabled={!file || !parsedData || parsedData.rows.length === 0 || importing}
+            className="gap-2"
+            data-testid="button-next-to-mapping"
+          >
+            Continue to Mapping
+            <ArrowRight className="w-4 h-4" />
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -694,8 +791,17 @@ function ImportResultsStep({
           Import More Pairs
         </Button>
         <Button
+          variant="outline"
+          onClick={() => navigate(`/review/${campaignId}`)}
+          className="gap-2 w-full sm:w-auto"
+          data-testid="button-start-review-after-upload"
+        >
+          Open Review Queue
+          <ArrowRight className="w-4 h-4" />
+        </Button>
+        <Button
           onClick={() =>
-            navigate(`/admin/campaigns/${campaignId}/results`)
+            navigate(`/campaigns/${campaignId}/results`)
           }
           className="gap-2 w-full sm:w-auto"
           data-testid="button-view-campaign"
@@ -719,8 +825,7 @@ export default function UploadPage() {
   // Wizard state
   const [step, setStep] = useState<WizardStep>(1);
   const [file, setFile] = useState<File | null>(null);
-  const [rawJsonFile, setRawJsonFile] = useState<File | null>(null);
-  const [jsonFormat, setJsonFormat] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<UploadAnalysis | null>(null);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
   const [delimiter, setDelimiter] = useState<"," | "\t">(",");
@@ -737,8 +842,7 @@ export default function UploadPage() {
   // Handle file selection and parsing
   const handleFileChange = (selectedFile: File | null) => {
     setJsonError(null);
-    setJsonFormat(null);
-    setRawJsonFile(null);
+    setAnalysis(null);
 
     if (!selectedFile) {
       setFile(null);
@@ -752,121 +856,100 @@ export default function UploadPage() {
       const text = e.target?.result as string;
       if (!text) return;
 
-      const trimmed = text.trim();
-      const isJson =
-        selectedFile.name.toLowerCase().endsWith(".json") ||
-        trimmed.startsWith("{") ||
-        trimmed.startsWith("[");
+      const result = analyzeUploadedContent(
+        selectedFile.name,
+        text,
+        campaignId ?? "",
+        campaign?.campaignType ?? "custom",
+      );
 
-      if (isJson) {
-        try {
-          const parsedJson = JSON.parse(text) as unknown;
-          const normalized = normalizeBiomapperPayload(parsedJson, {
-            campaignId: campaignId ?? "",
-            defaultPairType: campaign?.campaignType ?? "custom",
-          });
-          if (normalized.pairs.length === 0) {
-            setJsonError("JSON payload contains no valid items (missing sourceText/sourceId).");
-            setFile(null);
-            setParsedData(null);
-            setMappings(null);
-            return;
-          }
-          const columns = [
-            "itemShape",
-            "sourceText",
-            "sourceId",
-            "sourceDataset",
-            "targetText",
-            "targetId",
-            "targetDataset",
-          ];
-          const rows = normalized.pairs.map((p) => ({
-            itemShape: String(p.itemShape ?? "pair"),
-            sourceText: p.sourceText,
-            sourceId: p.sourceId,
-            sourceDataset: p.sourceDataset,
-            targetText: p.targetText ?? "",
-            targetId: p.targetId ?? "",
-            targetDataset: p.targetDataset ?? "",
-          }));
-          setRawJsonFile(selectedFile);
-          setJsonFormat(normalized.format);
-          setFile(selectedFile);
-          setParsedData({ columns, rows });
-          setMappings(createDefaultMappings(columns));
-          return;
-        } catch (err) {
-          setJsonError(err instanceof Error ? err.message : "Failed to parse JSON file.");
-          setFile(null);
-          setParsedData(null);
-          setMappings(null);
-          return;
-        }
+      if (result.error) {
+        setJsonError(result.error);
+        setFile(null);
+        setParsedData(null);
+        setMappings(null);
+        setAnalysis(null);
+        return;
       }
 
-      const firstLine = text.split(/\r?\n/)[0] || "";
-      const detectedDelimiter = detectDelimiter(firstLine);
-      setDelimiter(detectedDelimiter);
-
-      const parsed = parseCSV(text, detectedDelimiter);
+      setAnalysis(result);
       setFile(selectedFile);
-      setParsedData(parsed);
-
-      // Auto-detect mappings
-      const autoMappings = createDefaultMappings(parsed.columns);
-      setMappings(autoMappings);
+      if (result.delimiter) setDelimiter(result.delimiter);
+      setParsedData({ columns: result.columns, rows: result.rows });
+      setMappings(createDefaultMappings(result.columns));
     };
     reader.readAsText(selectedFile);
   };
 
-  // Import handler
+  // Direct auto-mapped multipart upload (for JSON and auto-detected TSV/CSV bundles)
+  const handleDirectImport = async () => {
+    if (!file || !campaignId) return;
+    setImporting(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
+        method: "POST",
+        body: formData,
+        credentials: "include",
+      });
+      if (!response.ok) {
+        const text = (await response.text()) || response.statusText;
+        throw new Error(`${response.status}: ${text}`);
+      }
+      const data = await response.json();
+      setImportResult({
+        success: true,
+        count: data.count ?? analysis?.pairs.length ?? 0,
+      });
+      setStep(3);
+      queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
+      queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}`] });
+      queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/next-pair`] });
+    } catch (err: any) {
+      setImportResult({
+        success: false,
+        count: 0,
+        message: err?.message || "An unexpected error occurred during import.",
+      });
+      setStep(3);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  // Manual column-mapped import handler
   const handleImport = async () => {
-    if (!parsedData || (!mappings && !rawJsonFile) || !campaignId) return;
+    if (!parsedData || (!mappings && !file) || !campaignId) return;
+
+    if (analysis?.kind === "json" && file) {
+      await handleDirectImport();
+      return;
+    }
 
     setImporting(true);
     try {
-      let expectedCount = parsedData.rows.length;
-      let response: Response;
-      if (rawJsonFile) {
-        const formData = new FormData();
-        formData.append("file", rawJsonFile);
-        response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
-          method: "POST",
-          body: formData,
-          credentials: "include",
-        });
-        if (!response.ok) {
-          const text = (await response.text()) || response.statusText;
-          throw new Error(`${response.status}: ${text}`);
-        }
-      } else {
-        const pairs = transformRowsToPairs(
-          parsedData.rows,
-          mappings!,
-          campaign?.campaignType ?? "custom"
-        );
-        expectedCount = pairs.length;
+      const pairs = transformRowsToPairs(
+        parsedData.rows,
+        mappings!,
+        campaign?.campaignType ?? "custom"
+      );
+      const expectedCount = pairs.length;
 
-        response = await apiRequest(
-          "POST",
-          `/api/campaigns/${campaignId}/pairs`,
-          { pairs }
-        );
-      }
+      const response = await apiRequest(
+        "POST",
+        `/api/campaigns/${campaignId}/pairs`,
+        { pairs }
+      );
       const data = await response.json();
 
       setImportResult({ success: true, count: data.count ?? expectedCount });
       setStep(3);
 
-      // Invalidate campaign queries so stats refresh
       queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}`],
       });
-      // Newly imported pairs must appear in the review queue — invalidate the
-      // campaign's next-pair query (prefix match) so review isn't stuck on a
-      // stale empty result after import (#11).
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}/next-pair`],
       });
@@ -884,6 +967,7 @@ export default function UploadPage() {
   const handleImportMore = () => {
     setStep(1);
     setFile(null);
+    setAnalysis(null);
     setParsedData(null);
     setMappings(null);
     setImportResult(null);
@@ -927,9 +1011,9 @@ export default function UploadPage() {
             <p className="text-sm text-muted-foreground mt-0.5">
               Upload a JSON, CSV, or TSV file (including BioMapper payloads) to import items.
             </p>
-            {jsonFormat && (
+            {analysis?.detectedFormat && (
               <p className="text-xs text-primary mt-1">
-                Detected BioMapper/JSON format: {jsonFormat}
+                Detected format: {formatTokenLabel(analysis.detectedFormat)}
               </p>
             )}
             {jsonError && (
@@ -950,7 +1034,10 @@ export default function UploadPage() {
               file={file}
               parsedData={parsedData}
               delimiter={delimiter}
+              analysis={analysis}
+              importing={importing}
               onFileChange={handleFileChange}
+              onDirectImport={handleDirectImport}
               onNext={handleNextFromStep1}
             />
           )}

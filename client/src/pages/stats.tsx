@@ -188,7 +188,7 @@ export default function StatsPage() {
             )}
 
             {/* Achievement hints */}
-            <Card className="border-card-border bg-gradient-to-r from-primary/5 to-transparent">
+            <Card className="border-card-border bg-primary/[0.03]">
               <CardContent className="p-6">
                 <div className="flex items-start gap-4">
                   <div className="p-3 rounded-lg bg-primary/10">

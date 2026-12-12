@@ -1,11 +1,12 @@
 import { useState, useMemo, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { useLocation, useParams } from "wouter";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useParams } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -48,9 +49,20 @@ import {
   ListFilter,
   Download,
   X,
+  FileBarChart2,
+  Scale,
+  Archive,
 } from "lucide-react";
 import type { Campaign, Pair, Vote, User } from "@shared/schema";
 import type { EvidenceStatus } from "@shared/campaignConfig";
+import { useAuth } from "@/lib/auth";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest } from "@/lib/queryClient";
+import {
+  formatStructuredEntries,
+  formatTokenLabel,
+  formatVoteSummary,
+} from "@/lib/competitionCedar";
 import {
   EVIDENCE_TIER_META,
   EVIDENCE_TIER_ORDER,
@@ -94,20 +106,20 @@ type PairDetails = {
  * `<img onerror=...>` / `<script>` and must stay inert.
  */
 function MetadataBadges({ metadata }: { metadata: unknown }) {
-  if (!metadata || typeof metadata !== "object") return null;
-  const entries = Object.entries(metadata as Record<string, unknown>).filter(
-    ([, v]) => v !== "" && v != null,
+  const entries = formatStructuredEntries(
+    metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : null,
+    { maxEntries: 8 },
   );
   if (entries.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1 mt-2">
-      {entries.map(([key, value]) => (
+      {entries.map((entry) => (
         <Badge
-          key={key}
+          key={entry.key}
           variant="secondary"
           className="text-xs max-w-full break-words whitespace-normal font-normal"
         >
-          {key}: {String(value)}
+          {entry.label}: {entry.value}
         </Badge>
       ))}
     </div>
@@ -162,7 +174,16 @@ function SortableHead({
 }
 
 /** A single vote in the supersession chain. Superseded votes are de-emphasized. */
-function VoteRow({ vote, superseded }: { vote: DetailVote; superseded: boolean }) {
+function VoteRow({
+  vote,
+  campaign,
+  superseded,
+}: {
+  vote: DetailVote;
+  campaign: Campaign | undefined;
+  superseded: boolean;
+}) {
+  const decoded = formatVoteSummary(campaign?.config?.scoring, vote);
   return (
     <TableRow
       className={superseded ? "opacity-50" : undefined}
@@ -180,18 +201,35 @@ function VoteRow({ vote, superseded }: { vote: DetailVote; superseded: boolean }
       </TableCell>
       <TableCell>
         {vote.scoringMode === "binary" ? (
-          vote.scoreBinary === "match" ? (
-            <ThumbsUp className="w-4 h-4 text-green-600" />
-          ) : vote.scoreBinary === "unsure" ? (
-            <HelpCircle className="w-4 h-4 text-yellow-600" />
-          ) : (
-            <ThumbsDown className="w-4 h-4 text-red-600" />
-          )
+          <span className="inline-flex items-center gap-1.5 text-sm">
+            {vote.scoreBinary === "match" ? (
+              <ThumbsUp className="w-3.5 h-3.5 text-green-600" />
+            ) : vote.scoreBinary === "unsure" ? (
+              <HelpCircle className="w-3.5 h-3.5 text-yellow-600" />
+            ) : (
+              <ThumbsDown className="w-3.5 h-3.5 text-red-600" />
+            )}
+            <span>{decoded}</span>
+          </span>
         ) : (
-          <span className="font-mono">{vote.scoreNumeric}</span>
+          <Badge variant="secondary" className="font-mono text-xs font-normal">
+            {decoded}
+          </Badge>
         )}
       </TableCell>
-      <TableCell className="text-sm text-muted-foreground">{vote.scoringMode}</TableCell>
+      <TableCell className="text-xs text-muted-foreground">
+        {vote.reasonCodes && vote.reasonCodes.length > 0 ? (
+          <div className="flex flex-wrap gap-1">
+            {vote.reasonCodes.map((c) => (
+              <Badge key={c} variant="outline" className="text-[10px] font-normal">
+                {formatTokenLabel(c)}
+              </Badge>
+            ))}
+          </div>
+        ) : (
+          "-"
+        )}
+      </TableCell>
       <TableCell className="text-xs font-mono">{vote.expertSelectedCode || "-"}</TableCell>
       <TableCell className="text-xs max-w-32 truncate">{vote.reviewerNotes || "-"}</TableCell>
       <TableCell className="text-xs text-muted-foreground">
@@ -242,6 +280,11 @@ function PairDetailDialog({
   onClose: () => void;
 }) {
   const [showSuperseded, setShowSuperseded] = useState(false);
+  const [deprecateOpen, setDeprecateOpen] = useState(false);
+  const [deprecateReason, setDeprecateReason] = useState("");
+  const [replacedByPairId, setReplacedByPairId] = useState("");
+  const { toast } = useToast();
+  const qc = useQueryClient();
 
   const { data, isLoading } = useQuery<PairDetails>({
     queryKey: ["/api/pairs", pairId, "details"],
@@ -251,6 +294,31 @@ function PairDetailDialog({
       return res.json();
     },
     enabled: !!pairId && open,
+  });
+
+  const deprecateMutation = useMutation({
+    mutationFn: async () => {
+      if (!pairId || !campaign?.id) return;
+      return apiRequest("POST", `/api/campaigns/${campaign.id}/deprecate/${pairId}`, {
+        reason: deprecateReason.trim(),
+        replacedByPairId: replacedByPairId.trim() || undefined,
+      });
+    },
+    onSuccess: () => {
+      toast({ title: "Item deprecated", description: "Excluded from future review queues." });
+      setDeprecateOpen(false);
+      setDeprecateReason("");
+      setReplacedByPairId("");
+      qc.invalidateQueries({ queryKey: ["/api/pairs", pairId, "details"] });
+      qc.invalidateQueries({ queryKey: ["/api/campaigns"] });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: "Deprecation failed",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
   });
 
   const targetLink = resolveTargetLink(campaign, data?.pair.targetId ?? null);
@@ -291,8 +359,8 @@ function PairDetailDialog({
               </div>
               <div className="p-4 rounded-lg bg-muted/50">
                 <p className="text-xs text-muted-foreground mb-1">TARGET</p>
-                <p className="text-sm font-medium mb-2">{data.pair.targetDataset}</p>
-                <p className="text-sm">{data.pair.targetText || "(No match)"}</p>
+                <p className="text-sm font-medium mb-2">{data.pair.targetDataset || "Unmapped"}</p>
+                <p className="text-sm">{data.pair.targetText || "(Unmapped / one-sided item)"}</p>
                 <p className="text-xs font-mono text-muted-foreground mt-2">
                   ID:{" "}
                   {targetLink ? (
@@ -306,7 +374,7 @@ function PairDetailDialog({
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   ) : (
-                    data.pair.targetId
+                    data.pair.targetId || "-"
                   )}
                 </p>
                 <MetadataBadges metadata={data.pair.targetMetadata} />
@@ -352,8 +420,8 @@ function PairDetailDialog({
                   <TableHeader>
                     <TableRow>
                       <TableHead>Reviewer</TableHead>
-                      <TableHead>Vote</TableHead>
-                      <TableHead>Score</TableHead>
+                      <TableHead>Decision</TableHead>
+                      <TableHead>Reasons</TableHead>
                       <TableHead>Expert Pick</TableHead>
                       <TableHead>Notes</TableHead>
                       <TableHead>Time</TableHead>
@@ -361,7 +429,7 @@ function PairDetailDialog({
                   </TableHeader>
                   <TableBody>
                     {activeVotes.map((vote) => (
-                      <VoteRow key={vote.id} vote={vote} superseded={false} />
+                      <VoteRow key={vote.id} vote={vote} campaign={campaign} superseded={false} />
                     ))}
                     {collapseSuperseded && (
                       <TableRow className="hover:bg-transparent">
@@ -386,7 +454,7 @@ function PairDetailDialog({
                     )}
                     {supersededVisible &&
                       supersededVotes.map((vote) => (
-                        <VoteRow key={vote.id} vote={vote} superseded />
+                        <VoteRow key={vote.id} vote={vote} campaign={campaign} superseded />
                       ))}
                   </TableBody>
                 </Table>
@@ -394,6 +462,66 @@ function PairDetailDialog({
                 <p className="text-sm text-muted-foreground">No votes yet.</p>
               )}
             </div>
+
+            {data.pair.evidenceStatus !== "deprecated" && (
+              <div className="pt-2 border-t border-border space-y-3">
+                {!deprecateOpen ? (
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5 text-destructive border-destructive/40"
+                      onClick={() => setDeprecateOpen(true)}
+                      data-testid="button-open-deprecate-pair"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      Deprecate Item
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-border bg-muted/30 p-3 space-y-2.5">
+                    <p className="text-xs font-semibold text-foreground">
+                      Deprecate Item (excludes from future review queues)
+                    </p>
+                    <Textarea
+                      value={deprecateReason}
+                      onChange={(e) => setDeprecateReason(e.target.value)}
+                      placeholder="Reason for deprecation (required)..."
+                      rows={2}
+                      data-testid="input-detail-deprecate-reason"
+                    />
+                    <Input
+                      value={replacedByPairId}
+                      onChange={(e) => setReplacedByPairId(e.target.value)}
+                      placeholder="Replacement pair UUID (optional)"
+                      className="font-mono text-xs"
+                      data-testid="input-detail-deprecate-replacement"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDeprecateOpen(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={deprecateReason.trim() === "" || deprecateMutation.isPending}
+                        onClick={() => deprecateMutation.mutate()}
+                        data-testid="button-confirm-detail-deprecate"
+                      >
+                        Confirm Deprecation
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : null}
       </DialogContent>
@@ -404,6 +532,7 @@ function PairDetailDialog({
 export default function ResultsBrowserPage() {
   const { id: campaignId } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const { isAdmin } = useAuth();
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [consensus, setConsensus] = useState<string>("all");
@@ -415,7 +544,7 @@ export default function ResultsBrowserPage() {
   const [selectedPairId, setSelectedPairId] = useState<string | null>(null);
   const [sortField, setSortField] = useState<SortField>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [exportFormat, setExportFormat] = useState<"csv" | "tsv" | "json">("csv");
+  const [exportFormat, setExportFormat] = useState<"csv" | "tsv" | "json" | "sssom" | "html" | "md">("csv");
   const [isExporting, setIsExporting] = useState(false);
 
   // Multi-select evidence-tier filter, initialized from the URL so a filtered
@@ -584,22 +713,38 @@ export default function ResultsBrowserPage() {
   return (
     <div className="min-h-screen bg-background">
       <div className="max-w-7xl mx-auto p-6 space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setLocation("/admin/campaigns")}
-            data-testid="button-back"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Button>
-          <div>
-            <h1 className="text-xl font-semibold text-foreground">
-              Results Browser
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {campaign?.name || "Loading..."}
-            </p>
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setLocation(isAdmin ? "/admin/campaigns" : "/")}
+              data-testid="button-back"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Button>
+            <div>
+              <h1 className="text-xl font-semibold text-foreground">
+                Results Browser
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {campaign?.name || "Loading..."}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button asChild variant="outline" size="sm" className="gap-1.5" data-testid="link-results-adjudicate">
+              <Link href={`/campaigns/${campaignId}/adjudicate`}>
+                <Scale className="w-3.5 h-3.5" />
+                Adjudicate
+              </Link>
+            </Button>
+            <Button asChild variant="default" size="sm" className="gap-1.5" data-testid="link-results-report">
+              <Link href={`/campaigns/${campaignId}/report`}>
+                <FileBarChart2 className="w-3.5 h-3.5" />
+                Verification Report
+              </Link>
+            </Button>
           </div>
         </div>
 
@@ -810,9 +955,11 @@ export default function ResultsBrowserPage() {
                           </p>
                         </TableCell>
                         <TableCell className="max-w-xs">
-                          <p className="text-sm line-clamp-2">{row.pair.targetText || "(No match)"}</p>
+                          <p className="text-sm line-clamp-2">
+                            {row.pair.targetText || "(Unmapped / one-sided)"}
+                          </p>
                           <p className="text-xs font-mono text-muted-foreground mt-1">
-                            {row.pair.targetId}
+                            {row.pair.targetId || "-"}
                           </p>
                         </TableCell>
                         <TableCell className="text-center">
@@ -905,15 +1052,20 @@ export default function ResultsBrowserPage() {
         <div className="flex items-center justify-end gap-2">
           <Select
             value={exportFormat}
-            onValueChange={(v) => setExportFormat(v as "csv" | "tsv" | "json")}
+            onValueChange={(v) =>
+              setExportFormat(v as "csv" | "tsv" | "json" | "sssom" | "html" | "md")
+            }
           >
-            <SelectTrigger className="w-28" data-testid="select-export-format">
+            <SelectTrigger className="w-36" data-testid="select-export-format">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="csv">CSV</SelectItem>
               <SelectItem value="tsv">TSV</SelectItem>
               <SelectItem value="json">JSON</SelectItem>
+              <SelectItem value="sssom">SSSOM TSV</SelectItem>
+              <SelectItem value="html">HTML Report</SelectItem>
+              <SelectItem value="md">Markdown</SelectItem>
             </SelectContent>
           </Select>
           <Button
