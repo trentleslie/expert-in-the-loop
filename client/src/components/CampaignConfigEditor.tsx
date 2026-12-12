@@ -750,11 +750,11 @@ export function CampaignConfigEditor({
         </div>
       </div>
 
-      {/* ---- Consensus Thresholds (collapsed) ---- */}
+      {/* ---- Consensus Thresholds ---- */}
       <CollapsibleSection
         title="Consensus Method & Thresholds"
         description="Choose majority threshold or Dawid-Skene latent truth consensus, plus minimum votes."
-        defaultOpen={false}
+        defaultOpen={true}
         testid="consensus"
       >
         <div className="space-y-1.5">
@@ -894,6 +894,7 @@ export function CampaignConfigEditor({
                   type="button"
                   variant="ghost"
                   size="icon"
+                  aria-label="Remove source prefix"
                   onClick={() => setImport({ sourcePrefixes: prefixes.filter((_, i) => i !== idx) })}
                   data-testid={`button-remove-prefix-${idx}`}
                 >

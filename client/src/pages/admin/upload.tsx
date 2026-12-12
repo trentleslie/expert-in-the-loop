@@ -41,7 +41,13 @@ import {
 } from "lucide-react";
 import type { Campaign, ImportTemplate } from "@shared/schema";
 import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
-import { canDirectUploadTabular } from "@/lib/competitionHelpers";
+import {
+  canDirectUploadTabular,
+  formatApiError,
+  parseDelimitedText,
+  readJsonOrThrow,
+  validateUploadFileSize,
+} from "@/lib/competitionHelpers";
 import {
   ColumnMapper,
   type ColumnMappings,
@@ -65,71 +71,6 @@ type ImportResult = {
   count: number;
   message?: string;
 };
-
-// ─── CSV Parsing Utility ──────────────────────────────────────────────────────
-
-function detectDelimiter(firstLine: string): "," | "\t" {
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  return tabCount > commaCount ? "\t" : ",";
-}
-
-function parseCSV(
-  text: string,
-  delimiter: "," | "\t"
-): { columns: string[]; rows: Record<string, string>[] } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
-  if (lines.length === 0) return { columns: [], rows: [] };
-
-  // Parse a single line respecting quoted fields
-  const parseLine = (line: string): string[] => {
-    const fields: string[] = [];
-    let current = "";
-    let inQuotes = false;
-
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQuotes) {
-        if (ch === '"') {
-          // Check for escaped quote
-          if (i + 1 < line.length && line[i + 1] === '"') {
-            current += '"';
-            i++;
-          } else {
-            inQuotes = false;
-          }
-        } else {
-          current += ch;
-        }
-      } else {
-        if (ch === '"') {
-          inQuotes = true;
-        } else if (ch === delimiter) {
-          fields.push(current.trim());
-          current = "";
-        } else {
-          current += ch;
-        }
-      }
-    }
-    fields.push(current.trim());
-    return fields;
-  };
-
-  const columns = parseLine(lines[0]);
-  const rows: Record<string, string>[] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const values = parseLine(lines[i]);
-    const row: Record<string, string> = {};
-    columns.forEach((col, idx) => {
-      row[col] = values[idx] ?? "";
-    });
-    rows.push(row);
-  }
-
-  return { columns, rows };
-}
 
 // ─── Transform rows to pair objects using mappings ────────────────────────────
 
@@ -358,7 +299,10 @@ function FileUploadStep({
     <div className="space-y-6">
       {/* Drop zone */}
       <div
-        className={`border-2 border-dashed rounded-xl p-10 text-center transition-colors cursor-pointer ${
+        role="button"
+        tabIndex={0}
+        aria-label="Upload JSON, CSV, or TSV file"
+        className={`border-2 border-dashed rounded-xl p-10 text-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#113682] ${
           file
             ? "border-primary/40 bg-primary/5"
             : "border-border hover:border-primary/40 hover:bg-muted/30"
@@ -366,6 +310,12 @@ function FileUploadStep({
         onDrop={handleDrop}
         onDragOver={handleDragOver}
         onClick={() => fileInputRef.current?.click()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            fileInputRef.current?.click();
+          }
+        }}
         data-testid="dropzone-file"
       >
         <input
@@ -376,6 +326,7 @@ function FileUploadStep({
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) handleFileSelect(f);
+            e.target.value = "";
           }}
           data-testid="input-file-upload"
         />
@@ -518,10 +469,10 @@ function ColumnMappingStep({
         description: "Column mappings saved as a reusable template.",
       });
     },
-    onError: () => {
+    onError: (err: unknown) => {
       toast({
         title: "Save failed",
-        description: "Could not save the template.",
+        description: formatApiError(err, "Could not save the template."),
         variant: "destructive",
       });
     },
@@ -782,6 +733,7 @@ export default function UploadPage() {
   const [mappings, setMappings] = useState<ColumnMappings | null>(null);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ImportResult | null>(null);
+  const fileReadSeqRef = useRef(0);
 
   // Fetch campaign details
   const { data: campaign } = useQuery<Campaign>({
@@ -791,6 +743,7 @@ export default function UploadPage() {
 
   // Handle file selection and parsing
   const handleFileChange = (selectedFile: File | null) => {
+    const seq = ++fileReadSeqRef.current;
     setJsonError(null);
     setJsonFormat(null);
     setRawJsonFile(null);
@@ -804,8 +757,18 @@ export default function UploadPage() {
       return;
     }
 
+    const sizeErr = validateUploadFileSize(selectedFile);
+    if (sizeErr) {
+      setJsonError(sizeErr);
+      setFile(null);
+      setParsedData(null);
+      setMappings(null);
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (seq !== fileReadSeqRef.current) return;
       const text = e.target?.result as string;
       if (!text) return;
 
@@ -862,13 +825,10 @@ export default function UploadPage() {
         }
       }
 
-      const firstLine = text.split(/\r?\n/)[0] || "";
-      const detectedDelimiter = detectDelimiter(firstLine);
-      setDelimiter(detectedDelimiter);
-
-      const parsed = parseCSV(text, detectedDelimiter);
+      const parsed = parseDelimitedText(text);
+      setDelimiter(parsed.delimiter);
       setFile(selectedFile);
-      setParsedData(parsed);
+      setParsedData({ columns: parsed.columns, rows: parsed.rows });
 
       const tabularCheck = canDirectUploadTabular(parsed.columns);
       setCanDirectTabular(tabularCheck.directUpload);
@@ -877,6 +837,13 @@ export default function UploadPage() {
       // Auto-detect mappings
       const autoMappings = createDefaultMappings(parsed.columns);
       setMappings(autoMappings);
+    };
+    reader.onerror = () => {
+      if (seq !== fileReadSeqRef.current) return;
+      setJsonError("Failed to read file. Please try again.");
+      setFile(null);
+      setParsedData(null);
+      setMappings(null);
     };
     reader.readAsText(selectedFile);
   };
@@ -893,21 +860,17 @@ export default function UploadPage() {
         body: formData,
         credentials: "include",
       });
-      if (!response.ok) {
-        const text = (await response.text()) || response.statusText;
-        throw new Error(`${response.status}: ${text}`);
-      }
-      const data = await response.json();
+      const data = await readJsonOrThrow<{ count?: number }>(response);
       setImportResult({ success: true, count: data.count ?? parsedData.rows.length });
       setStep(3);
       queryClientHook.invalidateQueries({ queryKey: ["/api/campaigns"] });
       queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}`] });
       queryClientHook.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/next-pair`] });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setImportResult({
         success: false,
         count: 0,
-        message: err?.message || "An unexpected error occurred during import.",
+        message: formatApiError(err, "An unexpected error occurred during import."),
       });
       setStep(3);
     } finally {
@@ -915,41 +878,25 @@ export default function UploadPage() {
     }
   };
 
-  // Import handler
+  // Step 2 custom-mapped import handler (always honors custom column mappings)
   const handleImport = async () => {
-    if (!parsedData || (!mappings && !rawJsonFile) || !campaignId) return;
+    if (!parsedData || !mappings || !campaignId) return;
 
     setImporting(true);
     try {
-      let expectedCount = parsedData.rows.length;
-      let response: Response;
-      if (rawJsonFile) {
-        const formData = new FormData();
-        formData.append("file", rawJsonFile);
-        response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
-          method: "POST",
-          body: formData,
-          credentials: "include",
-        });
-        if (!response.ok) {
-          const text = (await response.text()) || response.statusText;
-          throw new Error(`${response.status}: ${text}`);
-        }
-      } else {
-        const pairs = transformRowsToPairs(
-          parsedData.rows,
-          mappings!,
-          campaign?.campaignType ?? "custom"
-        );
-        expectedCount = pairs.length;
+      const pairs = transformRowsToPairs(
+        parsedData.rows,
+        mappings,
+        campaign?.campaignType ?? "custom"
+      );
+      const expectedCount = pairs.length;
 
-        response = await apiRequest(
-          "POST",
-          `/api/campaigns/${campaignId}/pairs`,
-          { pairs }
-        );
-      }
-      const data = await response.json();
+      const response = await apiRequest(
+        "POST",
+        `/api/campaigns/${campaignId}/pairs`,
+        { pairs }
+      );
+      const data = await readJsonOrThrow<{ count?: number }>(response);
 
       setImportResult({ success: true, count: data.count ?? expectedCount });
       setStep(3);
@@ -959,15 +906,13 @@ export default function UploadPage() {
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}`],
       });
-      // Newly imported pairs must appear in the review queue — invalidate the
-      // campaign's next-pair query (prefix match) so review isn't stuck on a
-      // stale empty result after import (#11).
+      // Newly imported pairs must appear in the review queue - invalidate the
+      // campaign's next-pair query so review isn't stuck on a stale empty result.
       queryClientHook.invalidateQueries({
         queryKey: [`/api/campaigns/${campaignId}/next-pair`],
       });
-    } catch (err: any) {
-      const message =
-        err?.message || "An unexpected error occurred during import.";
+    } catch (err: unknown) {
+      const message = formatApiError(err, "An unexpected error occurred during import.");
       setImportResult({ success: false, count: 0, message });
       setStep(3);
     } finally {
@@ -977,8 +922,14 @@ export default function UploadPage() {
 
   // Reset wizard for another import
   const handleImportMore = () => {
+    fileReadSeqRef.current++;
     setStep(1);
     setFile(null);
+    setRawJsonFile(null);
+    setJsonFormat(null);
+    setJsonError(null);
+    setCanDirectTabular(false);
+    setDetectedTabularSchema(null);
     setParsedData(null);
     setMappings(null);
     setImportResult(null);

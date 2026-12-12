@@ -19,8 +19,11 @@ import {
   formatCertificateEntries,
   formatCertificateVerdictLabel,
   formatDispositionLabel,
+  formatHumanToken,
   formatSssomLabel,
+  getShortcutKeyForCandidateDisposition,
 } from "@/lib/competitionHelpers";
+import { partitionGroupLabel } from "@/lib/partitionEdit";
 
 export type BinaryValue = "match" | "no_match" | "unsure";
 export type ExclusionMember = { id: string; text: string };
@@ -34,6 +37,7 @@ type ScoringControlsProps = {
   hideEmbeddedSubmit?: boolean;
   hideCertificateCard?: boolean;
   showKeyboardHints?: boolean;
+  showReasonTagOnReject?: boolean;
   binaryValue?: BinaryValue | null;
   onBinarySelect: (value: BinaryValue) => void;
   numericValue?: number | null;
@@ -55,7 +59,6 @@ type ScoringControlsProps = {
   onCertificateSelect?: (payload: CertificateVotePayload) => void;
 };
 
-const GROUP_LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 const MAX_BUTTONS = 10;
 
 function KeyHint({ label }: { label: string }) {
@@ -66,18 +69,32 @@ function KeyHint({ label }: { label: string }) {
   );
 }
 
+function ReasonTag({ selected }: { selected: boolean }) {
+  return (
+    <span
+      className={`text-[10px] font-normal px-1 py-0.5 rounded ${
+        selected ? "bg-white/20 text-white" : "bg-[#E21C52]/10 text-[#E21C52]"
+      }`}
+    >
+      (reason)
+    </span>
+  );
+}
+
 function BinaryControls({
   labels,
   value,
   onSelect,
   isSubmitting,
   showKeyboardHints,
+  showReasonTagOnReject,
 }: {
   labels: { positive: string; negative: string; neutral: string };
   value?: BinaryValue | null;
   onSelect: (value: BinaryValue) => void;
   isSubmitting?: boolean;
   showKeyboardHints?: boolean;
+  showReasonTagOnReject?: boolean;
 }) {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -85,6 +102,7 @@ function BinaryControls({
         type="button"
         size="lg"
         variant={value === "no_match" ? "default" : "outline"}
+        aria-pressed={value === "no_match"}
         className={`h-12 px-4 gap-2 justify-center font-medium ${
           value === "no_match"
             ? "bg-[#E21C52] hover:bg-[#c81848] text-white border-[#E21C52]"
@@ -96,12 +114,14 @@ function BinaryControls({
       >
         {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ThumbsDown className="w-4 h-4" />}
         <span>{labels.negative}</span>
+        {showReasonTagOnReject && <ReasonTag selected={value === "no_match"} />}
         {showKeyboardHints && <KeyHint label="Left" />}
       </Button>
       <Button
         type="button"
         size="lg"
         variant={value === "unsure" ? "default" : "outline"}
+        aria-pressed={value === "unsure"}
         className={`h-12 px-4 gap-2 justify-center font-medium ${
           value === "unsure"
             ? "bg-[#113682] hover:bg-[#0d2b69] text-white border-[#113682]"
@@ -119,6 +139,7 @@ function BinaryControls({
         type="button"
         size="lg"
         variant={value === "match" ? "default" : "outline"}
+        aria-pressed={value === "match"}
         className={`h-12 px-4 gap-2 justify-center font-medium ${
           value === "match"
             ? "bg-[#005B33] hover:bg-[#004a29] text-white border-[#005B33]"
@@ -165,6 +186,7 @@ function NumericControls({
               type="button"
               size="lg"
               variant={value === score ? "default" : "outline"}
+              aria-pressed={value === score}
               className={`h-12 w-12 text-base font-mono font-semibold tabular-nums ${
                 value === score
                   ? "bg-[#113682] hover:bg-[#0d2b69] text-white border-[#113682]"
@@ -275,6 +297,7 @@ function PartitionControls({
 }) {
   const [assign, setAssign] = useState<Record<string, number>>({});
   const memberKey = JSON.stringify(members.map((m) => m.id));
+  const partitionKey = JSON.stringify(partitionValue ?? null);
 
   const buildGroups = (nextAssign: Record<string, number>): string[][] => {
     const byGroup = new Map<number, string[]>();
@@ -287,7 +310,8 @@ function PartitionControls({
 
   useEffect(() => {
     const initial: Record<string, number> = {};
-    if (partitionValue && partitionValue.length > 0) {
+    const hasHydratedValue = Boolean(partitionValue && partitionValue.length > 0);
+    if (hasHydratedValue && partitionValue) {
       partitionValue.forEach((group, gIdx) => {
         for (const id of group) {
           initial[id] = gIdx;
@@ -298,11 +322,12 @@ function PartitionControls({
       if (initial[m.id] === undefined) initial[m.id] = 0;
     }
     setAssign(initial);
-    if (members.length > 0) {
+    // Only initialize parent draft when parent has not supplied a hydrated split
+    if (!hasHydratedValue && members.length > 0) {
       onPartitionChange?.(buildGroups(initial));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [memberKey]);
+  }, [memberKey, partitionKey]);
 
   if (members.length === 0) {
     return (
@@ -348,22 +373,28 @@ function PartitionControls({
             data-testid={`partition-member-${m.id}`}
           >
             <div className="flex gap-1 flex-wrap pt-0.5 shrink-0">
-              {Array.from({ length: groupCount }).map((_, g) => (
-                <Button
-                  key={g}
-                  type="button"
-                  size="sm"
-                  variant={(assign[m.id] ?? 0) === g ? "default" : "outline"}
-                  className={`h-7 w-7 p-0 text-xs font-semibold ${
-                    (assign[m.id] ?? 0) === g ? "bg-[#113682] hover:bg-[#0d2b69] text-white" : ""
-                  }`}
-                  onClick={() => updateMemberGroup(m.id, g)}
-                  disabled={isSubmitting}
-                  data-testid={`partition-${m.id}-group-${g}`}
-                >
-                  {GROUP_LABELS[g] ?? g + 1}
-                </Button>
-              ))}
+              {Array.from({ length: groupCount }).map((_, g) => {
+                const groupLabel = partitionGroupLabel(g);
+                const isAssigned = (assign[m.id] ?? 0) === g;
+                return (
+                  <Button
+                    key={g}
+                    type="button"
+                    size="sm"
+                    variant={isAssigned ? "default" : "outline"}
+                    aria-pressed={isAssigned}
+                    aria-label={`Assign ${m.text} to group ${groupLabel}`}
+                    className={`h-7 w-7 p-0 text-xs font-semibold ${
+                      isAssigned ? "bg-[#113682] hover:bg-[#0d2b69] text-white" : ""
+                    }`}
+                    onClick={() => updateMemberGroup(m.id, g)}
+                    disabled={isSubmitting}
+                    data-testid={`partition-${m.id}-group-${g}`}
+                  >
+                    {groupLabel}
+                  </Button>
+                );
+              })}
             </div>
             <span className="text-sm text-[#0B152D] leading-snug">{m.text}</span>
           </div>
@@ -442,12 +473,14 @@ function CandidateSelectionControls({
   onSelect,
   isSubmitting,
   showKeyboardHints,
+  showReasonTagOnReject,
 }: {
   candidates: CandidateOption[];
   value?: CandidateVotePayload | null;
   onSelect?: (payload: CandidateVotePayload) => void;
   isSubmitting?: boolean;
   showKeyboardHints?: boolean;
+  showReasonTagOnReject?: boolean;
 }) {
   return (
     <div className="space-y-3" data-testid="controls-candidate-selection">
@@ -460,6 +493,7 @@ function CandidateSelectionControls({
               <button
                 key={cand.id}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => onSelect?.({ selectedId: cand.id, disposition: "selected" })}
                 disabled={isSubmitting || !onSelect}
                 className={`w-full rounded-lg border px-3.5 py-2.5 text-left transition-colors flex items-center justify-between gap-3 ${
@@ -508,24 +542,28 @@ function CandidateSelectionControls({
         {(["none_match", "mixture", "unmappable", "unsure"] as const).map((disp) => {
           const isSelected = value?.disposition === disp;
           const isReject = disp !== "unsure";
+          const shortcut = getShortcutKeyForCandidateDisposition(disp);
           return (
             <Button
               key={disp}
               type="button"
               variant={isSelected ? "default" : "outline"}
               size="sm"
-              className={
+              aria-pressed={isSelected}
+              className={`gap-1.5 ${
                 isSelected
                   ? isReject
                     ? "bg-[#E21C52] hover:bg-[#c81848] text-white border-[#E21C52]"
                     : "bg-[#113682] hover:bg-[#0d2b69] text-white border-[#113682]"
                   : "border-border text-[#0B152D] hover:bg-[#F4F6FA]"
-              }
+              }`}
               onClick={() => onSelect?.({ selectedId: null, disposition: disp })}
               disabled={isSubmitting || !onSelect}
               data-testid={`button-disposition-${disp}`}
             >
-              {formatDispositionLabel(disp)}
+              {showKeyboardHints && shortcut && <KeyHint label={shortcut} />}
+              <span>{formatDispositionLabel(disp)}</span>
+              {showReasonTagOnReject && isReject && <ReasonTag selected={isSelected} />}
             </Button>
           );
         })}
@@ -540,12 +578,14 @@ function SssomRelationControls({
   onSelect,
   isSubmitting,
   showKeyboardHints,
+  showReasonTagOnReject,
 }: {
   exactOnly: boolean;
   value?: SssomVoteValue | null;
   onSelect?: (value: SssomVoteValue) => void;
   isSubmitting?: boolean;
   showKeyboardHints?: boolean;
+  showReasonTagOnReject?: boolean;
 }) {
   const options: readonly SssomVoteValue[] = exactOnly
     ? ["exactMatch", "no_match", "unsure"]
@@ -560,6 +600,7 @@ function SssomRelationControls({
             key={rel}
             type="button"
             variant={isSelected ? "default" : "outline"}
+            aria-pressed={isSelected}
             className={`h-10 px-3.5 gap-1.5 ${
               isSelected
                 ? isReject
@@ -573,6 +614,7 @@ function SssomRelationControls({
           >
             {showKeyboardHints && idx < 9 && <KeyHint label={String(idx + 1)} />}
             <span>{formatSssomLabel(rel)}</span>
+            {showReasonTagOnReject && isReject && <ReasonTag selected={isSelected} />}
           </Button>
         );
       })}
@@ -587,6 +629,7 @@ function CertificateReviewControls({
   isSubmitting,
   hideCertificateCard,
   showKeyboardHints,
+  showReasonTagOnReject,
 }: {
   certificate?: Record<string, unknown> | null;
   value?: CertificateVotePayload | null;
@@ -594,6 +637,7 @@ function CertificateReviewControls({
   isSubmitting?: boolean;
   hideCertificateCard?: boolean;
   showKeyboardHints?: boolean;
+  showReasonTagOnReject?: boolean;
 }) {
   const entries = formatCertificateEntries(certificate);
   const showSuggestedInput =
@@ -615,7 +659,9 @@ function CertificateReviewControls({
               {entries.map((entry) => (
                 <div key={entry.key} className="flex flex-col">
                   <dt className="text-muted-foreground font-medium">{entry.label}</dt>
-                  <dd className="text-[#0B152D] font-mono break-words">{entry.value}</dd>
+                  <dd className="text-[#0B152D] font-mono break-words">
+                    {formatHumanToken(entry.value)}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -640,6 +686,7 @@ function CertificateReviewControls({
               key={verdict}
               type="button"
               variant={isSelected ? "default" : "outline"}
+              aria-pressed={isSelected}
               className={`h-10 px-3.5 gap-1.5 ${
                 isSelected
                   ? isReject
@@ -661,6 +708,7 @@ function CertificateReviewControls({
             >
               {showKeyboardHints && idx < 9 && <KeyHint label={String(idx + 1)} />}
               <span>{formatCertificateVerdictLabel(verdict)}</span>
+              {showReasonTagOnReject && isReject && <ReasonTag selected={isSelected} />}
             </Button>
           );
         })}
@@ -698,6 +746,7 @@ export function ScoringControls({
   hideEmbeddedSubmit,
   hideCertificateCard,
   showKeyboardHints,
+  showReasonTagOnReject,
   ...handlers
 }: ScoringControlsProps) {
   switch (scoring.mode) {
@@ -709,6 +758,7 @@ export function ScoringControls({
           onSelect={handlers.onBinarySelect}
           isSubmitting={isSubmitting}
           showKeyboardHints={showKeyboardHints}
+          showReasonTagOnReject={showReasonTagOnReject}
         />
       );
     case "numeric":
@@ -752,6 +802,7 @@ export function ScoringControls({
           onSelect={handlers.onCandidateSelect}
           isSubmitting={isSubmitting}
           showKeyboardHints={showKeyboardHints}
+          showReasonTagOnReject={showReasonTagOnReject}
         />
       );
     case "sssom_relation":
@@ -762,6 +813,7 @@ export function ScoringControls({
           onSelect={handlers.onSssomSelect}
           isSubmitting={isSubmitting}
           showKeyboardHints={showKeyboardHints}
+          showReasonTagOnReject={showReasonTagOnReject}
         />
       );
     case "certificate_review":
@@ -773,6 +825,7 @@ export function ScoringControls({
           isSubmitting={isSubmitting}
           hideCertificateCard={hideCertificateCard}
           showKeyboardHints={showKeyboardHints}
+          showReasonTagOnReject={showReasonTagOnReject}
         />
       );
     default: {

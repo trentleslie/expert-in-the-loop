@@ -13,7 +13,6 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -23,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { apiRequest, queryClient as qc } from "@/lib/queryClient";
+import { apiRequest } from "@/lib/queryClient";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   binaryVoteLabel,
@@ -31,7 +30,12 @@ import {
   numericVoteLabel,
   partitionVoteLabel,
 } from "@/lib/scoringLabels";
-import { formatVotePayloadSummary } from "@/lib/competitionHelpers";
+import {
+  formatApiError,
+  formatVotePayloadSummary,
+  isClientRejectionVote,
+  type DraftVote,
+} from "@/lib/competitionHelpers";
 import {
   assignmentToGroups,
   groupsToAssignment,
@@ -113,9 +117,13 @@ function VoteCard({
                   </Badge>
                 )
               ) : vote.scoringMode === "partition" ? (
-                <Badge variant="secondary">{partitionVoteLabel(vote.scorePartition?.groups)}</Badge>
+                <Badge variant="secondary">
+                  {partitionVoteLabel(vote.scorePartition?.groups).replace(/\u2014/g, "-")}
+                </Badge>
               ) : vote.scoringMode === "exclusion" ? (
-                <Badge variant="secondary">{exclusionVoteLabel(vote.scoreExclusion?.excluded)}</Badge>
+                <Badge variant="secondary">
+                  {exclusionVoteLabel(vote.scoreExclusion?.excluded).replace(/\u2014/g, "-")}
+                </Badge>
               ) : vote.scoringMode === "numeric" ? (
                 <Badge variant="secondary">
                   Score: {vote.scoreNumeric != null ? numericVoteLabel(scoring, vote.scoreNumeric) : "-"}
@@ -195,6 +203,7 @@ function VoteCard({
             <Button
               variant="ghost"
               size="icon"
+              aria-label="Edit vote"
               onClick={() => onEdit(vote)}
               data-testid={`button-edit-vote-${vote.id}`}
             >
@@ -244,6 +253,7 @@ function EditVoteDialog({
   const [reasonCodes, setReasonCodes] = useState<string[]>(
     vote?.reasonCodes ?? []
   );
+  const [reasonValidationError, setReasonValidationError] = useState(false);
   const [reviewerNotes, setReviewerNotes] = useState(vote?.reviewerNotes || "");
   // Shared pair members for both exclusion and partition editing.
   const pairMembers = useMemo(() => parseMembers(vote?.pair.sourceMetadata), [vote?.pair.sourceMetadata]);
@@ -277,6 +287,7 @@ function EditVoteDialog({
       setScoreSssom(vote.scoreSssom ?? null);
       setScoreCertificate(vote.scoreCertificate ?? null);
       setReasonCodes(vote.reasonCodes ?? []);
+      setReasonValidationError(false);
       setReviewerNotes(vote.reviewerNotes || "");
       setExcluded(vote.scoreExclusion?.excluded ?? []);
       setPartitionAssign(
@@ -316,16 +327,22 @@ function EditVoteDialog({
       });
       queryClient.invalidateQueries({ queryKey: ["/api/users/me/votes"] });
       queryClient.invalidateQueries({ queryKey: ["/api/users/me/stats"] });
-      // Editing a vote re-tiers the pair — refresh the results browser + home
-      // progress (they prefix-match ["/api/campaigns"]) so they don't go stale (#11).
+      // Editing a vote re-tiers the pair - refresh the results browser, home
+      // progress, and campaign report/adjudications/stats caches.
       queryClient.invalidateQueries({ queryKey: ["/api/campaigns"] });
+      if (vote?.pair?.campaignId) {
+        const cid = vote.pair.campaignId;
+        queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${cid}/report`] });
+        queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${cid}/adjudications`] });
+        queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${cid}/stats`] });
+      }
       onClose();
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       // Surface the server message (e.g. 403 archived campaign, 400 mode mismatch).
       toast({
         title: "Error",
-        description: error?.message || "Failed to update vote. Please try again.",
+        description: formatApiError(error, "Failed to update vote. Please try again."),
         variant: "destructive",
       });
     },
@@ -333,13 +350,55 @@ function EditVoteDialog({
 
   if (!vote) return null;
 
+  const currentDraft: DraftVote | null = (() => {
+    switch (scoringMode) {
+      case "binary":
+        return scoreBinary ? { type: "binary", value: scoreBinary } : null;
+      case "numeric":
+        return scoreNumeric != null ? { type: "numeric", value: scoreNumeric } : null;
+      case "partition":
+        return { type: "partition", value: editedPartitionGroups };
+      case "exclusion":
+        return { type: "exclusion", value: excludedIds };
+      case "candidate_selection":
+        return scoreCandidate ? { type: "candidate_selection", value: scoreCandidate } : null;
+      case "sssom_relation":
+        return scoreSssom ? { type: "sssom_relation", value: scoreSssom } : null;
+      case "certificate_review":
+        return scoreCertificate ? { type: "certificate_review", value: scoreCertificate } : null;
+      default:
+        return null;
+    }
+  })();
+
+  const requiresReasonOnEdit = Boolean(
+    resolvedConfig?.reasonTaxonomy.enabled &&
+      resolvedConfig.reasonTaxonomy.requireReasonOnReject &&
+      resolvedConfig.reasonTaxonomy.codes.length > 0 &&
+      isClientRejectionVote(scoringMode, currentDraft, resolvedConfig),
+  );
+
+  const handleSave = () => {
+    if (requiresReasonOnEdit && reasonCodes.length === 0) {
+      setReasonValidationError(true);
+      toast({
+        title: "Reason code required",
+        description: "Select at least one reason code before saving a rejection or override.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setReasonValidationError(false);
+    updateMutation.mutate();
+  };
+
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
+      <DialogContent className="max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle>Edit Vote</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 py-4">
+        <div className="flex-1 overflow-y-auto pr-1 space-y-4 py-4">
           <div className="p-3 rounded-md bg-muted/50">
             <p className="text-sm font-medium mb-1">Source</p>
             <p className="text-sm text-muted-foreground line-clamp-2">
@@ -421,7 +480,7 @@ function EditVoteDialog({
                 </div>
               )}
               <p className="text-sm text-muted-foreground" data-testid="edit-exclusion-verdict">
-                {exclusionVoteLabel(excludedIds)}
+                {exclusionVoteLabel(excludedIds).replace(/\u2014/g, "-")}
               </p>
             </div>
           ) : scoringMode === "partition" ? (
@@ -429,7 +488,7 @@ function EditVoteDialog({
               <div className="flex items-center justify-between gap-2">
                 <Label>Concept Grouping</Label>
                 <Badge variant="secondary" data-testid="edit-partition-label">
-                  {partitionVoteLabel(editedPartitionGroups)}
+                  {partitionVoteLabel(editedPartitionGroups).replace(/\u2014/g, "-")}
                 </Badge>
               </div>
               {pairMembers.length === 0 ? (
@@ -523,25 +582,6 @@ function EditVoteDialog({
                 onNumericSelect={() => {}}
                 onPartitionSelect={() => {}}
               />
-              {(scoreCertificate?.verdict === "wrong_node" || Boolean(scoreCertificate?.suggestedId)) && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-cert-suggested-id">Suggested replacement ID (optional)</Label>
-                  <Input
-                    id="edit-cert-suggested-id"
-                    value={scoreCertificate?.suggestedId ?? ""}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setScoreCertificate((prev) => ({
-                        verdict: prev?.verdict ?? "wrong_node",
-                        suggestedId: val.length > 0 ? val : null,
-                      }));
-                    }}
-                    placeholder="Enter replacement identifier (e.g., CHEBI:17761)"
-                    maxLength={128}
-                    data-testid="input-edit-certificate-suggested-id"
-                  />
-                </div>
-              )}
             </div>
           ) : (
             <div className="space-y-2">
@@ -577,7 +617,13 @@ function EditVoteDialog({
           )}
 
           {resolvedConfig?.reasonTaxonomy.enabled && resolvedConfig.reasonTaxonomy.codes.length > 0 && (
-            <div className="space-y-2">
+            <div
+              className={`space-y-2 rounded-md p-2.5 border ${
+                reasonValidationError || (requiresReasonOnEdit && reasonCodes.length === 0)
+                  ? "border-[#E21C52] bg-[#E21C52]/5"
+                  : "border-transparent p-0"
+              }`}
+            >
               <Label>
                 Reason Codes{resolvedConfig.reasonTaxonomy.requireReasonOnReject ? " (required on reject)" : ""}
               </Label>
@@ -590,11 +636,13 @@ function EditVoteDialog({
                       type="button"
                       size="sm"
                       variant={selected ? "default" : "outline"}
-                      onClick={() =>
+                      aria-pressed={selected}
+                      onClick={() => {
                         setReasonCodes((prev) =>
                           prev.includes(rc.code) ? prev.filter((c) => c !== rc.code) : [...prev, rc.code],
-                        )
-                      }
+                        );
+                        setReasonValidationError(false);
+                      }}
                       data-testid={`button-edit-reason-${rc.code}`}
                     >
                       {rc.label}
@@ -602,6 +650,11 @@ function EditVoteDialog({
                   );
                 })}
               </div>
+              {(reasonValidationError || (requiresReasonOnEdit && reasonCodes.length === 0)) && (
+                <p className="text-xs text-[#E21C52] font-medium" data-testid="text-edit-reason-error">
+                  Select at least one reason code to justify this rejection or override.
+                </p>
+              )}
             </div>
           )}
 
@@ -616,12 +669,12 @@ function EditVoteDialog({
             />
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter className="shrink-0 pt-2 border-t border-border">
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
           <Button
-            onClick={() => updateMutation.mutate()}
+            onClick={handleSave}
             disabled={
               updateMutation.isPending ||
               ((scoringMode === "exclusion" || scoringMode === "partition") &&
@@ -739,6 +792,7 @@ export default function VoteHistoryPage() {
           <Button
             variant="ghost"
             size="icon"
+            aria-label="Back to home"
             onClick={() => setLocation("/")}
             data-testid="button-back-home"
           >

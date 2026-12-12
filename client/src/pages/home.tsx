@@ -188,6 +188,7 @@ function CampaignCard({
                     variant="ghost"
                     size="icon"
                     className="h-7 w-7"
+                    aria-label={`Campaign actions for ${campaign.name}`}
                     data-testid={`button-owner-menu-${campaign.id}`}
                   >
                     <MoreVertical className="w-4 h-4" />
@@ -242,7 +243,7 @@ function CampaignCard({
         </Link>
 
         {canManage && (
-          <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-border">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 border-t border-border">
             <Button
               asChild
               variant="ghost"
@@ -489,7 +490,7 @@ export default function HomePage() {
                       key={i}
                       className="flex-1 bg-primary/20 rounded-t transition-all"
                       style={{ 
-                        height: `${Math.max(4, (day.count / Math.max(...stats.recentActivity.map(d => d.count))) * 100)}%`,
+                        height: `${Math.max(4, (day.count / Math.max(1, ...stats.recentActivity.map(d => d.count))) * 100)}%`,
                         opacity: 0.4 + (i / 14) * 0.6
                       }}
                       title={`${day.date}: ${day.count} reviews`}

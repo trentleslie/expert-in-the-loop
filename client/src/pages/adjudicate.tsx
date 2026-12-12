@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
+import { formatApiError } from "@/lib/competitionHelpers";
 import { EvidenceStatusBadge } from "@/lib/evidenceTiers";
 import {
   ArrowLeft,
@@ -97,12 +98,13 @@ export default function AdjudicatePage() {
       setReplacedByPairId("");
       qc.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/adjudications`] });
       qc.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/report`] });
+      qc.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/next-pair`] });
       qc.invalidateQueries({ queryKey: ["/api/campaigns"] });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       toast({
         title: "Action failed",
-        description: err.message,
+        description: formatApiError(err, "Could not save adjudication decision."),
         variant: "destructive",
       });
     },
@@ -132,8 +134,10 @@ export default function AdjudicatePage() {
             <AlertTriangle className="w-10 h-10 text-[#E21C52] mx-auto" />
             <h2 className="text-lg font-semibold text-[#0B152D]">Adjudication Queue Unavailable</h2>
             <p className="text-sm text-muted-foreground">
-              {(error as Error)?.message ||
-                "Only campaign owners or administrators can adjudicate disputed items."}
+              {formatApiError(
+                error,
+                "Only campaign owners or administrators can adjudicate disputed items.",
+              )}
             </p>
             <Button asChild variant="outline">
               <Link href="/">Return Home</Link>
@@ -260,10 +264,11 @@ export default function AdjudicatePage() {
                     </p>
                     <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
                       <span className="font-mono">
-                        Votes ({item.voteSummary.totalVotes}):{" "}
-                        {Object.entries(item.voteSummary.voteCounts)
-                          .map(([k, v]) => `${k}=${v}`)
-                          .join(", ")}
+                        {Object.keys(item.voteSummary.voteCounts).length > 0
+                          ? `Votes (${item.voteSummary.totalVotes}): ${Object.entries(item.voteSummary.voteCounts)
+                              .map(([k, v]) => `${k}=${v}`)
+                              .join(", ")}`
+                          : `Votes (${item.voteSummary.totalVotes})`}
                       </span>
                       {item.voteSummary.reasonCodes.length > 0 && (
                         <div className="flex flex-wrap gap-1">

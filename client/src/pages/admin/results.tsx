@@ -35,6 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  AlertTriangle,
   ArrowLeft,
   Search,
   ChevronLeft,
@@ -52,7 +53,15 @@ import {
   Scale,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
-import { formatMetadataValue, formatVotePayloadSummary, humanizeKey } from "@/lib/competitionHelpers";
+import { useToast } from "@/hooks/use-toast";
+import {
+  extractFilenameFromDisposition,
+  formatApiError,
+  formatMetadataValue,
+  formatVotePayloadSummary,
+  humanizeKey,
+  readJsonOrThrow,
+} from "@/lib/competitionHelpers";
 import type { Campaign, Pair, Vote, User } from "@shared/schema";
 import type { CampaignConfig, EvidenceStatus } from "@shared/campaignConfig";
 import {
@@ -267,12 +276,13 @@ function PairDetailDialog({
 }) {
   const [showSuperseded, setShowSuperseded] = useState(false);
 
-  const { data, isLoading } = useQuery<PairDetails>({
+  const { data, isLoading, isError, error } = useQuery<PairDetails>({
     queryKey: ["/api/pairs", pairId, "details"],
     queryFn: async () => {
-      const res = await fetch(`/api/pairs/${pairId}/details`);
-      if (!res.ok) throw new Error("Failed to fetch pair details");
-      return res.json();
+      const res = await fetch(`/api/pairs/${pairId}/details`, {
+        credentials: "include",
+      });
+      return readJsonOrThrow<PairDetails>(res);
     },
     enabled: !!pairId && open,
   });
@@ -300,6 +310,14 @@ function PairDetailDialog({
             <Skeleton className="h-24" />
             <Skeleton className="h-24" />
             <Skeleton className="h-32" />
+          </div>
+        ) : isError ? (
+          <div className="py-8 text-center space-y-2" data-testid="pair-detail-error">
+            <AlertTriangle className="w-8 h-8 text-[#E21C52] mx-auto" />
+            <p className="text-sm font-medium text-[#0B152D]">Unable to load pair details</p>
+            <p className="text-xs text-muted-foreground">
+              {formatApiError(error, "Please close and try again.")}
+            </p>
           </div>
         ) : data ? (
           <div className="space-y-6">
@@ -439,6 +457,7 @@ export default function ResultsBrowserPage() {
   const { id: campaignId } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
   const { isAdmin } = useAuth();
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [consensus, setConsensus] = useState<string>("all");
@@ -489,11 +508,12 @@ export default function ResultsBrowserPage() {
   };
 
   const { data: campaign } = useQuery<Campaign>({
-    queryKey: ["/api/campaigns", campaignId],
+    queryKey: [`/api/campaigns/${campaignId}`],
     queryFn: async () => {
-      const res = await fetch(`/api/campaigns/${campaignId}`);
-      if (!res.ok) throw new Error("Failed to fetch campaign");
-      return res.json();
+      const res = await fetch(`/api/campaigns/${campaignId}`, {
+        credentials: "include",
+      });
+      return readJsonOrThrow<Campaign>(res);
     },
     enabled: !!campaignId,
   });
@@ -501,10 +521,16 @@ export default function ResultsBrowserPage() {
   // The reject/unsure/accept votes column only makes sense for binary campaigns.
   // For numeric campaigns the server returns positive/negative = 0, so deriving
   // unsure = voteCount - positive - negative would mislabel every numeric vote
-  // as "unsure" — show the plain vote count instead.
+  // as "unsure" - show the plain vote count instead.
   const isNumericCampaign = campaign?.config?.scoring?.mode === "numeric";
 
-  const { data: results, isLoading } = useQuery<ResultsResponse>({
+  const {
+    data: results,
+    isLoading,
+    isError: resultsError,
+    error: resultsErrorObj,
+    refetch: refetchResults,
+  } = useQuery<ResultsResponse>({
     queryKey: ["/api/campaigns", campaignId, "results", { page, search, consensus, minVotes, maxVotes }],
     queryFn: async () => {
       const params = new URLSearchParams({
@@ -516,9 +542,10 @@ export default function ResultsBrowserPage() {
       if (minVotes !== undefined) params.set("minVotes", minVotes.toString());
       if (maxVotes !== undefined) params.set("maxVotes", maxVotes.toString());
 
-      const res = await fetch(`/api/campaigns/${campaignId}/results?${params}`);
-      if (!res.ok) throw new Error("Failed to fetch results");
-      return res.json();
+      const res = await fetch(`/api/campaigns/${campaignId}/results?${params}`, {
+        credentials: "include",
+      });
+      return readJsonOrThrow<ResultsResponse>(res);
     },
     enabled: !!campaignId,
   });
@@ -600,17 +627,34 @@ export default function ResultsBrowserPage() {
     if (!campaignId) return;
     setIsExporting(true);
     try {
-      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${exportFormat}`);
-      if (!res.ok) throw new Error("Export failed");
+      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${exportFormat}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`${res.status}: ${text || res.statusText}`);
+      }
+      const fallbackExt = exportFormat === "sssom" ? "sssom.tsv" : exportFormat;
+      const fallbackName = `${campaign?.name?.replace(/\s+/g, "_") ?? "export"}_export.${fallbackExt}`;
+      const filename = extractFilenameFromDisposition(
+        res.headers.get("Content-Disposition"),
+        fallbackName,
+      );
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${campaign?.name?.replace(/\s+/g, "_") ?? "export"}_export.${exportFormat}`;
+      a.download = filename;
+      document.body.appendChild(a);
       a.click();
+      document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err) {
-      console.error("Export error:", err);
+      toast({
+        title: "Export failed",
+        description: formatApiError(err, `Could not export ${exportFormat.toUpperCase()} results.`),
+        variant: "destructive",
+      });
     } finally {
       setIsExporting(false);
     }
@@ -624,6 +668,7 @@ export default function ResultsBrowserPage() {
             <Button
               variant="ghost"
               size="icon"
+              aria-label="Back to campaigns"
               onClick={() => setLocation(isAdmin ? "/admin/campaigns" : "/")}
               data-testid="button-back"
             >
@@ -788,6 +833,19 @@ export default function ResultsBrowserPage() {
                   <Skeleton key={i} className="h-12" />
                 ))}
               </div>
+            ) : resultsError ? (
+              <div className="p-12 text-center space-y-3" data-testid="results-error-state">
+                <AlertTriangle className="w-8 h-8 text-[#E21C52] mx-auto" />
+                <p className="text-sm font-medium text-[#0B152D]">
+                  Unable to load campaign results
+                </p>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  {formatApiError(resultsErrorObj, "Please try again or check your permissions.")}
+                </p>
+                <Button variant="outline" size="sm" onClick={() => refetchResults()}>
+                  Try Again
+                </Button>
+              </div>
             ) : filterHidAll ? (
               <div className="p-12 text-center text-muted-foreground space-y-3">
                 <p>
@@ -797,7 +855,7 @@ export default function ResultsBrowserPage() {
                       .map((s) => EVIDENCE_TIER_META[s].label)
                       .join(", ")}
                   </span>{" "}
-                  on this page — adjust the filter.
+                  on this page - adjust the filter.
                 </p>
                 <Button
                   variant="outline"
@@ -864,8 +922,17 @@ export default function ResultsBrowserPage() {
                     {filteredPairs.map((row) => (
                       <TableRow
                         key={row.pair.id}
-                        className="cursor-pointer hover-elevate"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`View details for ${row.pair.sourceText}`}
+                        className="cursor-pointer hover-elevate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#113682]"
                         onClick={() => setSelectedPairId(row.pair.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedPairId(row.pair.id);
+                          }
+                        }}
                         data-testid={`row-pair-${row.pair.id}`}
                       >
                         <TableCell className="max-w-xs">

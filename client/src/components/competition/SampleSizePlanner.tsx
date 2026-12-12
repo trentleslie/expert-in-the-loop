@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { apiRequest } from "@/lib/queryClient";
+import { formatApiError, readJsonOrThrow } from "@/lib/competitionHelpers";
 import { Calculator, Loader2, CheckCircle2 } from "lucide-react";
 import type { SampleSizeRequest, SampleSizeResponse } from "@shared/statsTypes";
 
@@ -23,9 +24,20 @@ const DEFAULT_STUDY_PLAN: StudyPlanValues = {
   desiredCiWidth: 0.2,
 };
 
+function clampRaters(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_STUDY_PLAN.targetRaters;
+  return Math.min(50, Math.max(2, Math.round(value)));
+}
+
+function clampFloat(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
 export function SampleSizePlanner({
   initialValues,
   onPlanChange,
+  onDraftChange,
   compact = false,
   autoCompute = true,
   observedItems,
@@ -33,57 +45,139 @@ export function SampleSizePlanner({
 }: {
   initialValues?: Partial<StudyPlanValues>;
   onPlanChange?: (values: StudyPlanValues, result: SampleSizeResponse | null) => void;
+  onDraftChange?: (values: StudyPlanValues) => void;
   compact?: boolean;
   autoCompute?: boolean;
   observedItems?: number;
   observedRaters?: number;
 }) {
-  const [targetRaters, setTargetRaters] = useState<number>(
+  const initRaters = clampRaters(
     initialValues?.targetRaters ?? DEFAULT_STUDY_PLAN.targetRaters,
   );
-  const [expectedAgreement, setExpectedAgreement] = useState<number>(
+  const initAgreement = clampFloat(
     initialValues?.expectedAgreement ?? DEFAULT_STUDY_PLAN.expectedAgreement,
+    0.05,
+    0.99,
+    DEFAULT_STUDY_PLAN.expectedAgreement,
   );
-  const [expectedPrevalence, setExpectedPrevalence] = useState<number>(
+  const initPrevalence = clampFloat(
     initialValues?.expectedPrevalence ?? DEFAULT_STUDY_PLAN.expectedPrevalence,
+    0.05,
+    0.95,
+    DEFAULT_STUDY_PLAN.expectedPrevalence,
   );
-  const [desiredCiWidth, setDesiredCiWidth] = useState<number>(
+  const initCiWidth = clampFloat(
     initialValues?.desiredCiWidth ?? DEFAULT_STUDY_PLAN.desiredCiWidth,
+    0.02,
+    0.8,
+    DEFAULT_STUDY_PLAN.desiredCiWidth,
   );
+
+  const [targetRaters, setTargetRaters] = useState<number>(initRaters);
+  const [expectedAgreement, setExpectedAgreement] = useState<number>(initAgreement);
+  const [expectedPrevalence, setExpectedPrevalence] = useState<number>(initPrevalence);
+  const [desiredCiWidth, setDesiredCiWidth] = useState<number>(initCiWidth);
+
+  const [ratersDraft, setRatersDraft] = useState<string>(String(initRaters));
+  const [agreementDraft, setAgreementDraft] = useState<string>(String(initAgreement));
+  const [prevalenceDraft, setPrevalenceDraft] = useState<string>(String(initPrevalence));
+  const [ciWidthDraft, setCiWidthDraft] = useState<string>(String(initCiWidth));
+
   const [result, setResult] = useState<SampleSizeResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const computeMutation = useMutation({
-    mutationFn: async (payload: SampleSizeRequest) => {
+    mutationFn: async ({
+      payload,
+      seq,
+    }: {
+      payload: SampleSizeRequest;
+      seq: number;
+    }) => {
       const res = await apiRequest("POST", "/api/stats/sample-size", payload);
-      return (await res.json()) as SampleSizeResponse;
+      const data = await readJsonOrThrow<SampleSizeResponse>(res);
+      return { data, seq, payload };
     },
-    onSuccess: (data, vars) => {
+    onSuccess: ({ data, seq, payload }) => {
+      if (seq !== requestSeqRef.current) return;
       setResult(data);
       setErrorMsg(null);
-      onPlanChange?.(vars, data);
+      onPlanChange?.(payload, data);
     },
-    onError: (err: Error) => {
-      setErrorMsg(err.message || "Unable to compute sample size.");
+    onError: (err: unknown, vars) => {
+      if (vars.seq !== requestSeqRef.current) return;
+      setErrorMsg(formatApiError(err, "Unable to compute sample size."));
     },
   });
 
-  const runCalculation = (overrides?: Partial<StudyPlanValues>) => {
-    const payload: StudyPlanValues = {
-      targetRaters: overrides?.targetRaters ?? targetRaters,
-      expectedAgreement: overrides?.expectedAgreement ?? expectedAgreement,
-      expectedPrevalence: overrides?.expectedPrevalence ?? expectedPrevalence,
-      desiredCiWidth: overrides?.desiredCiWidth ?? desiredCiWidth,
+  const buildCurrentValues = (overrides?: Partial<StudyPlanValues>): StudyPlanValues => {
+    const parsedRaters =
+      overrides?.targetRaters ??
+      (ratersDraft.trim() !== "" ? clampRaters(Number(ratersDraft)) : targetRaters);
+    const parsedAgreement =
+      overrides?.expectedAgreement ??
+      (agreementDraft.trim() !== ""
+        ? clampFloat(Number(agreementDraft), 0.05, 0.99, expectedAgreement)
+        : expectedAgreement);
+    const parsedPrevalence =
+      overrides?.expectedPrevalence ??
+      (prevalenceDraft.trim() !== ""
+        ? clampFloat(Number(prevalenceDraft), 0.05, 0.95, expectedPrevalence)
+        : expectedPrevalence);
+    const parsedCiWidth =
+      overrides?.desiredCiWidth ??
+      (ciWidthDraft.trim() !== ""
+        ? clampFloat(Number(ciWidthDraft), 0.02, 0.8, desiredCiWidth)
+        : desiredCiWidth);
+
+    return {
+      targetRaters: parsedRaters,
+      expectedAgreement: parsedAgreement,
+      expectedPrevalence: parsedPrevalence,
+      desiredCiWidth: parsedCiWidth,
     };
-    computeMutation.mutate(payload);
   };
 
+  const runCalculation = (overrides?: Partial<StudyPlanValues>) => {
+    const payload = buildCurrentValues(overrides);
+    setTargetRaters(payload.targetRaters);
+    setExpectedAgreement(payload.expectedAgreement);
+    setExpectedPrevalence(payload.expectedPrevalence);
+    setDesiredCiWidth(payload.desiredCiWidth);
+    setRatersDraft(String(payload.targetRaters));
+    setAgreementDraft(String(payload.expectedAgreement));
+    setPrevalenceDraft(String(payload.expectedPrevalence));
+    setCiWidthDraft(String(payload.desiredCiWidth));
+    onDraftChange?.(payload);
+
+    const seq = ++requestSeqRef.current;
+    computeMutation.mutate({ payload, seq });
+  };
+
+  const initKey = `${initRaters}|${initAgreement}|${initPrevalence}|${initCiWidth}`;
   useEffect(() => {
+    setTargetRaters(initRaters);
+    setExpectedAgreement(initAgreement);
+    setExpectedPrevalence(initPrevalence);
+    setDesiredCiWidth(initCiWidth);
+    setRatersDraft(String(initRaters));
+    setAgreementDraft(String(initAgreement));
+    setPrevalenceDraft(String(initPrevalence));
+    setCiWidthDraft(String(initCiWidth));
     if (autoCompute) {
-      runCalculation();
+      const payload: StudyPlanValues = {
+        targetRaters: initRaters,
+        expectedAgreement: initAgreement,
+        expectedPrevalence: initPrevalence,
+        desiredCiWidth: initCiWidth,
+      };
+      onDraftChange?.(payload);
+      const seq = ++requestSeqRef.current;
+      computeMutation.mutate({ payload, seq });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initKey]);
 
   const targetMet =
     result != null &&
@@ -122,8 +216,38 @@ export function SampleSizePlanner({
               min={2}
               max={50}
               step={1}
-              value={targetRaters}
-              onChange={(e) => setTargetRaters(Math.max(2, parseInt(e.target.value, 10) || 2))}
+              value={ratersDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setRatersDraft(raw);
+                if (raw.trim() !== "") {
+                  const parsed = Number(raw);
+                  if (Number.isFinite(parsed) && parsed >= 2 && parsed <= 50) {
+                    const next = Math.round(parsed);
+                    setTargetRaters(next);
+                    onDraftChange?.({
+                      targetRaters: next,
+                      expectedAgreement,
+                      expectedPrevalence,
+                      desiredCiWidth,
+                    });
+                  }
+                }
+              }}
+              onBlur={() => {
+                const next =
+                  ratersDraft.trim() === ""
+                    ? targetRaters
+                    : clampRaters(Number(ratersDraft));
+                setTargetRaters(next);
+                setRatersDraft(String(next));
+                onDraftChange?.({
+                  targetRaters: next,
+                  expectedAgreement,
+                  expectedPrevalence,
+                  desiredCiWidth,
+                });
+              }}
               className="font-mono tabular-nums"
               data-testid="input-ss-raters"
             />
@@ -138,8 +262,37 @@ export function SampleSizePlanner({
               min={0.05}
               max={0.99}
               step={0.05}
-              value={expectedAgreement}
-              onChange={(e) => setExpectedAgreement(Number(e.target.value))}
+              value={agreementDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setAgreementDraft(raw);
+                if (raw.trim() !== "") {
+                  const parsed = Number(raw);
+                  if (Number.isFinite(parsed) && parsed >= 0.05 && parsed <= 0.99) {
+                    setExpectedAgreement(parsed);
+                    onDraftChange?.({
+                      targetRaters,
+                      expectedAgreement: parsed,
+                      expectedPrevalence,
+                      desiredCiWidth,
+                    });
+                  }
+                }
+              }}
+              onBlur={() => {
+                const next =
+                  agreementDraft.trim() === ""
+                    ? expectedAgreement
+                    : clampFloat(Number(agreementDraft), 0.05, 0.99, expectedAgreement);
+                setExpectedAgreement(next);
+                setAgreementDraft(String(next));
+                onDraftChange?.({
+                  targetRaters,
+                  expectedAgreement: next,
+                  expectedPrevalence,
+                  desiredCiWidth,
+                });
+              }}
               className="font-mono tabular-nums"
               data-testid="input-ss-agreement"
             />
@@ -154,8 +307,37 @@ export function SampleSizePlanner({
               min={0.05}
               max={0.95}
               step={0.05}
-              value={expectedPrevalence}
-              onChange={(e) => setExpectedPrevalence(Number(e.target.value))}
+              value={prevalenceDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setPrevalenceDraft(raw);
+                if (raw.trim() !== "") {
+                  const parsed = Number(raw);
+                  if (Number.isFinite(parsed) && parsed >= 0.05 && parsed <= 0.95) {
+                    setExpectedPrevalence(parsed);
+                    onDraftChange?.({
+                      targetRaters,
+                      expectedAgreement,
+                      expectedPrevalence: parsed,
+                      desiredCiWidth,
+                    });
+                  }
+                }
+              }}
+              onBlur={() => {
+                const next =
+                  prevalenceDraft.trim() === ""
+                    ? expectedPrevalence
+                    : clampFloat(Number(prevalenceDraft), 0.05, 0.95, expectedPrevalence);
+                setExpectedPrevalence(next);
+                setPrevalenceDraft(String(next));
+                onDraftChange?.({
+                  targetRaters,
+                  expectedAgreement,
+                  expectedPrevalence: next,
+                  desiredCiWidth,
+                });
+              }}
               className="font-mono tabular-nums"
               data-testid="input-ss-prevalence"
             />
@@ -167,11 +349,40 @@ export function SampleSizePlanner({
             <Input
               id="ss-ci-width"
               type="number"
-              min={0.04}
+              min={0.02}
               max={0.8}
               step={0.02}
-              value={desiredCiWidth}
-              onChange={(e) => setDesiredCiWidth(Number(e.target.value))}
+              value={ciWidthDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCiWidthDraft(raw);
+                if (raw.trim() !== "") {
+                  const parsed = Number(raw);
+                  if (Number.isFinite(parsed) && parsed >= 0.02 && parsed <= 0.8) {
+                    setDesiredCiWidth(parsed);
+                    onDraftChange?.({
+                      targetRaters,
+                      expectedAgreement,
+                      expectedPrevalence,
+                      desiredCiWidth: parsed,
+                    });
+                  }
+                }
+              }}
+              onBlur={() => {
+                const next =
+                  ciWidthDraft.trim() === ""
+                    ? desiredCiWidth
+                    : clampFloat(Number(ciWidthDraft), 0.02, 0.8, desiredCiWidth);
+                setDesiredCiWidth(next);
+                setCiWidthDraft(String(next));
+                onDraftChange?.({
+                  targetRaters,
+                  expectedAgreement,
+                  expectedPrevalence,
+                  desiredCiWidth: next,
+                });
+              }}
               className="font-mono tabular-nums"
               data-testid="input-ss-ci-width"
             />

@@ -2,6 +2,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   formatCertificateEntries,
+  formatHumanToken,
   formatMetadataValue,
   humanizeKey,
 } from "@/lib/competitionHelpers";
@@ -96,7 +97,7 @@ function CleanMetadataChips({
                 {entry.value}
               </a>
             ) : (
-              entry.value
+              formatHumanToken(entry.value)
             )}
           </Badge>
         );
@@ -430,7 +431,9 @@ export function InlineAiEvidencePanel({
             {certEntries.map((entry) => (
               <div key={entry.key} className="flex flex-col">
                 <dt className="text-muted-foreground font-medium">{entry.label}</dt>
-                <dd className="text-[#0B152D] font-mono break-words">{entry.value}</dd>
+                <dd className="text-[#0B152D] font-mono break-words">
+                  {formatHumanToken(entry.value)}
+                </dd>
               </div>
             ))}
           </dl>

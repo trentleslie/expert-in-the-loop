@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useParams, Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -12,8 +13,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useToast } from "@/hooks/use-toast";
 import { SampleSizePlanner } from "@/components/competition/SampleSizePlanner";
 import {
+  extractFilenameFromDisposition,
+  formatApiError,
   formatMetricWithCI,
   formatPercent,
   summarizeVerificationScorecard,
@@ -28,10 +32,13 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Printer,
   Scale,
   ShieldCheck,
 } from "lucide-react";
+import { resolveCampaignConfig } from "@shared/campaignConfig";
+import type { Campaign } from "@shared/schema";
 import type { VerificationReportBundle } from "@shared/statsTypes";
 
 function ScorecardTile({
@@ -75,6 +82,8 @@ function ScorecardTile({
 
 export default function ReportPage() {
   const { id: campaignId } = useParams<{ id: string }>();
+  const { toast } = useToast();
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
 
   const {
     data: report,
@@ -84,6 +93,48 @@ export default function ReportPage() {
     queryKey: [`/api/campaigns/${campaignId}/report`],
     enabled: !!campaignId,
   });
+
+  const { data: campaignRecord } = useQuery<Campaign>({
+    queryKey: [`/api/campaigns/${campaignId}`],
+    enabled: !!campaignId,
+  });
+
+  const handleExport = async (format: "html" | "md" | "sssom" | "csv" | "tsv" | "json") => {
+    if (!campaignId) return;
+    setExportingFormat(format);
+    try {
+      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${format}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`${res.status}: ${text || res.statusText}`);
+      }
+      const fallbackExt = format === "sssom" ? "sssom.tsv" : format;
+      const fallbackName = `campaign-${campaignId}-report.${fallbackExt}`;
+      const filename = extractFilenameFromDisposition(
+        res.headers.get("Content-Disposition"),
+        fallbackName,
+      );
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast({
+        title: "Export failed",
+        description: formatApiError(err, `Could not export ${format.toUpperCase()} report.`),
+        variant: "destructive",
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -112,8 +163,10 @@ export default function ReportPage() {
             <AlertTriangle className="w-10 h-10 text-[#E21C52] mx-auto" />
             <h2 className="text-lg font-semibold text-[#0B152D]">Report Unavailable</h2>
             <p className="text-sm text-muted-foreground">
-              {(error as Error)?.message ||
-                "You do not have permission to view this campaign report or it does not exist."}
+              {formatApiError(
+                error,
+                "You do not have permission to view this campaign report or it does not exist.",
+              )}
             </p>
             <Button asChild variant="outline">
               <Link href="/">Return Home</Link>
@@ -190,41 +243,100 @@ export default function ReportPage() {
             <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mr-1">
               Exports:
             </span>
-            <Button asChild size="sm" className="gap-1.5 bg-[#113682] hover:bg-[#0d2b69] text-white" data-testid="export-html">
-              <a href={`/api/campaigns/${campaignId}/export?format=html`} download>
+            <Button
+              type="button"
+              size="sm"
+              className="gap-1.5 bg-[#113682] hover:bg-[#0d2b69] text-white"
+              onClick={() => handleExport("html")}
+              disabled={exportingFormat !== null}
+              data-testid="export-html"
+            >
+              {exportingFormat === "html" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <FileText className="w-3.5 h-3.5" />
-                HTML Report
-              </a>
+              )}
+              HTML Report
             </Button>
-            <Button asChild size="sm" variant="outline" className="gap-1.5 border-[#113682]/30 text-[#113682]" data-testid="export-md">
-              <a href={`/api/campaigns/${campaignId}/export?format=md`} download>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5 border-[#113682]/30 text-[#113682]"
+              onClick={() => handleExport("md")}
+              disabled={exportingFormat !== null}
+              data-testid="export-md"
+            >
+              {exportingFormat === "md" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <Download className="w-3.5 h-3.5" />
-                Markdown
-              </a>
+              )}
+              Markdown
             </Button>
-            <Button asChild size="sm" variant="outline" className="gap-1.5 border-[#113682]/30 text-[#113682]" data-testid="export-sssom">
-              <a href={`/api/campaigns/${campaignId}/export?format=sssom`} download>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5 border-[#113682]/30 text-[#113682]"
+              onClick={() => handleExport("sssom")}
+              disabled={exportingFormat !== null}
+              data-testid="export-sssom"
+            >
+              {exportingFormat === "sssom" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                SSSOM TSV
-              </a>
+              )}
+              SSSOM TSV
             </Button>
-            <Button asChild size="sm" variant="outline" className="gap-1.5" data-testid="export-csv">
-              <a href={`/api/campaigns/${campaignId}/export?format=csv`} download>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() => handleExport("csv")}
+              disabled={exportingFormat !== null}
+              data-testid="export-csv"
+            >
+              {exportingFormat === "csv" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <Download className="w-3.5 h-3.5" />
-                CSV
-              </a>
+              )}
+              CSV
             </Button>
-            <Button asChild size="sm" variant="outline" className="gap-1.5" data-testid="export-tsv">
-              <a href={`/api/campaigns/${campaignId}/export?format=tsv`} download>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() => handleExport("tsv")}
+              disabled={exportingFormat !== null}
+              data-testid="export-tsv"
+            >
+              {exportingFormat === "tsv" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <Download className="w-3.5 h-3.5" />
-                TSV
-              </a>
+              )}
+              TSV
             </Button>
-            <Button asChild size="sm" variant="outline" className="gap-1.5" data-testid="export-json">
-              <a href={`/api/campaigns/${campaignId}/export?format=json`} download>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-1.5"
+              onClick={() => handleExport("json")}
+              disabled={exportingFormat !== null}
+              data-testid="export-json"
+            >
+              {exportingFormat === "json" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
                 <FileCode2 className="w-3.5 h-3.5" />
-                JSON
-              </a>
+              )}
+              JSON
             </Button>
           </div>
         </header>
@@ -410,7 +522,7 @@ export default function ReportPage() {
                       <div key={rc.code} className="flex items-center justify-between text-xs">
                         <span className="text-[#0B152D]">{rc.label}</span>
                         <span className="font-mono tabular-nums text-muted-foreground">
-                          {rc.count} ({rc.pct.toFixed(1)}%)
+                          {rc.count} ({Number.isFinite(rc.pct) ? `${rc.pct.toFixed(1)}%` : "N/A"})
                         </span>
                       </div>
                     ))}
@@ -493,13 +605,26 @@ export default function ReportPage() {
         </div>
 
         {/* Rotondi-Donner Sample-Size Planning */}
-        <SampleSizePlanner
-          initialValues={{
-            targetRaters: studyPlanCheck?.targetRaters ?? Math.max(2, stats.raterCount || 3),
-          }}
-          observedItems={studyPlanCheck?.observedItems ?? campaign.reviewedItems}
-          observedRaters={studyPlanCheck?.observedRaters ?? stats.raterCount}
-        />
+        {(() => {
+          const persistedPlan = campaignRecord?.config
+            ? resolveCampaignConfig(campaignRecord.config).studyPlan
+            : undefined;
+          return (
+            <SampleSizePlanner
+              initialValues={{
+                targetRaters:
+                  persistedPlan?.targetRaters ??
+                  studyPlanCheck?.targetRaters ??
+                  Math.max(2, stats.raterCount || 3),
+                expectedAgreement: persistedPlan?.expectedAgreement,
+                expectedPrevalence: persistedPlan?.expectedPrevalence,
+                desiredCiWidth: persistedPlan?.desiredCiWidth,
+              }}
+              observedItems={studyPlanCheck?.observedItems ?? campaign.reviewedItems}
+              observedRaters={studyPlanCheck?.observedRaters ?? stats.raterCount}
+            />
+          );
+        })()}
 
         {/* GRRAS & DECIDE-AI Verification Checklist */}
         <Card className="border-border bg-white">

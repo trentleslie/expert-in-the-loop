@@ -16,7 +16,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -41,6 +40,7 @@ import {
 } from "@/components/ui/collapsible";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { formatApiError, readJsonOrThrow } from "@/lib/competitionHelpers";
 import { getArchivedSectionCollapsed, setArchivedSectionCollapsed } from "@/lib/adminPreferences";
 import {
   Plus,
@@ -50,7 +50,6 @@ import {
   Play,
   Pause,
   Archive,
-  FileUp,
   Loader2,
   Search,
   Settings,
@@ -69,364 +68,6 @@ import { MembersDialog } from "@/components/MembersDialog";
 import { CampaignConfigEditor } from "@/components/CampaignConfigEditor";
 import { CampaignSetupWizard } from "@/components/competition/CampaignSetupWizard";
 import { DEFAULT_CAMPAIGN_CONFIG, campaignConfigSchema, type CampaignConfig } from "@shared/campaignConfig";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from "@/components/ui/form";
-
-const createCampaignSchema = z.object({
-  name: z.string().min(1, "Name is required").max(100),
-  description: z.string().max(500).optional(),
-  campaignType: z.string().min(1, "Campaign type is required").max(50, "Campaign type must be 50 characters or less"),
-  instructions: z.string().max(2000).optional(),
-});
-
-type CreateCampaignForm = z.infer<typeof createCampaignSchema>;
-
-function CampaignTypeCombobox({ value, onChange }: { value: string; onChange: (val: string) => void }) {
-  const [inputValue, setInputValue] = useState(value);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-
-  const { data: existingTypes = [] } = useQuery<string[]>({
-    queryKey: ["/api/campaign-types"],
-  });
-
-  const defaultSuggestions = ["match_validation", "classification_review", "recommendation_quality", "loinc_mapping", "custom"];
-  const allTypes = Array.from(new Set([...existingTypes, ...defaultSuggestions])).sort();
-
-  const filtered = allTypes.filter(t =>
-    t.toLowerCase().includes(inputValue.toLowerCase())
-  );
-
-  const handleSelect = (type: string) => {
-    setInputValue(type);
-    onChange(type);
-    setShowSuggestions(false);
-  };
-
-  const handleInputChange = (val: string) => {
-    setInputValue(val);
-    onChange(val);
-    setShowSuggestions(true);
-  };
-
-  const formatLabel = (type: string) =>
-    type.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-
-  return (
-    <div className="relative">
-      <Input
-        value={inputValue}
-        onChange={(e) => handleInputChange(e.target.value)}
-        onFocus={() => setShowSuggestions(true)}
-        onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-        placeholder="e.g., match_validation, contract_review"
-        data-testid="input-campaign-type"
-      />
-      {showSuggestions && filtered.length > 0 && (
-        <div className="absolute z-50 w-full mt-1 bg-popover border border-border rounded-md shadow-md max-h-48 overflow-y-auto">
-          {filtered.map((type) => (
-            <button
-              key={type}
-              type="button"
-              className="w-full text-left px-3 py-2 text-sm hover-elevate cursor-pointer"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => handleSelect(type)}
-              data-testid={`option-type-${type}`}
-            >
-              <span className="font-medium">{formatLabel(type)}</span>
-              <span className="text-xs text-muted-foreground ml-2 font-mono">{type}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CreateCampaignDialog({ onSuccess }: { onSuccess: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [config, setConfig] = useState<CampaignConfig>(DEFAULT_CAMPAIGN_CONFIG);
-  // Open by default on create so the (now self-describing) config sections are
-  // visible without a click — admins configure infrequently (finding #5 follow-up).
-  const [configOpen, setConfigOpen] = useState(true);
-  const { toast } = useToast();
-
-  const form = useForm<CreateCampaignForm>({
-    resolver: zodResolver(createCampaignSchema),
-    defaultValues: {
-      name: "",
-      description: "",
-      campaignType: "",
-      instructions: "",
-    },
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (data: CreateCampaignForm & { config: CampaignConfig }) =>
-      apiRequest("POST", "/api/campaigns", data),
-    onSuccess: () => {
-      toast({ title: "Campaign created", description: "Your new campaign is ready for pairs." });
-      setOpen(false);
-      form.reset();
-      setConfig(DEFAULT_CAMPAIGN_CONFIG);
-      setConfigOpen(true);
-      onSuccess();
-    },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to create campaign.", variant: "destructive" });
-    },
-  });
-
-  const configValid = campaignConfigSchema.safeParse(config).success;
-
-  const onSubmit = (data: CreateCampaignForm) => {
-    if (!configValid) {
-      toast({ title: "Invalid configuration", description: "Fix the scoring/display settings before creating.", variant: "destructive" });
-      return;
-    }
-    createMutation.mutate({ ...data, config });
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button className="gap-2" data-testid="button-create-campaign">
-          <Plus className="w-4 h-4" />
-          Create Campaign
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Create New Campaign</DialogTitle>
-          <DialogDescription>
-            Set up a new validation campaign for expert review.
-          </DialogDescription>
-        </DialogHeader>
-        <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <FormField
-              control={form.control}
-              name="name"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Campaign Name</FormLabel>
-                  <FormControl>
-                    <Input 
-                      placeholder="e.g., Q4 Product Recommendations Review" 
-                      {...field}
-                      data-testid="input-campaign-name"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="description"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Description (Optional)</FormLabel>
-                  <FormControl>
-                    <Textarea 
-                      placeholder="Brief description of the campaign goals..."
-                      className="resize-none"
-                      rows={3}
-                      {...field}
-                      data-testid="input-campaign-description"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="campaignType"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Campaign Type</FormLabel>
-                  <FormControl>
-                    <CampaignTypeCombobox
-                      value={field.value}
-                      onChange={field.onChange}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                  <p className="text-xs text-muted-foreground">
-                    Choose carefully — the campaign type can't be changed after the campaign is created.
-                  </p>
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="instructions"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Reviewer Instructions (Optional)</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      placeholder="Provide guidance for reviewers on how to evaluate pairs in this campaign..."
-                      className="resize-none"
-                      rows={4}
-                      {...field}
-                      data-testid="input-campaign-instructions"
-                    />
-                  </FormControl>
-                  <FormMessage />
-                  <p className="text-xs text-muted-foreground">
-                    These instructions will be shown to reviewers in a collapsible panel on the review page.
-                  </p>
-                </FormItem>
-              )}
-            />
-            <Collapsible open={configOpen} onOpenChange={setConfigOpen} className="border border-border rounded-md">
-              <CollapsibleTrigger asChild>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between p-3 text-left"
-                  data-testid="button-toggle-config"
-                >
-                  <span className="flex items-center gap-2 text-sm font-medium">
-                    <Settings className="w-4 h-4" />
-                    Configure scoring &amp; display
-                  </span>
-                  {configOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="p-3 pt-0">
-                <CampaignConfigEditor value={config} onChange={setConfig} />
-              </CollapsibleContent>
-            </Collapsible>
-            <DialogFooter>
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={() => setOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button 
-                type="submit" 
-                disabled={createMutation.isPending}
-                data-testid="button-submit-campaign"
-              >
-                {createMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                Create Campaign
-              </Button>
-            </DialogFooter>
-          </form>
-        </Form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function UploadPairsDialog({ campaignId, onSuccess }: { campaignId: string; onSuccess: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
-  const { toast } = useToast();
-
-  const uploadMutation = useMutation({
-    mutationFn: async (file: File) => {
-      const formData = new FormData();
-      formData.append("file", file);
-      const response = await fetch(`/api/campaigns/${campaignId}/pairs`, {
-        method: "POST",
-        body: formData,
-        credentials: "include",
-      });
-      if (!response.ok) throw new Error("Upload failed");
-      return response.json();
-    },
-    onSuccess: (data) => {
-      toast({ 
-        title: "Pairs uploaded", 
-        description: `Successfully imported ${data.count || 0} pairs.` 
-      });
-      setOpen(false);
-      setFile(null);
-      onSuccess();
-    },
-    onError: () => {
-      toast({ title: "Upload failed", description: "Please check file format.", variant: "destructive" });
-    },
-  });
-
-  const handleUpload = () => {
-    if (file) {
-      uploadMutation.mutate(file);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="gap-2" data-testid={`button-upload-pairs-${campaignId}`}>
-          <Upload className="w-4 h-4" />
-          Upload Pairs
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Upload Entity Pairs</DialogTitle>
-          <DialogDescription>
-            Upload a CSV or JSON file containing entity pairs to review.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <div className="border-2 border-dashed border-border rounded-lg p-8 text-center">
-            <FileUp className="w-10 h-10 text-muted-foreground mx-auto mb-4" />
-            <div className="space-y-2">
-              <Label htmlFor="file-upload" className="cursor-pointer">
-                <span className="text-primary hover:underline">Click to upload</span>
-                <span className="text-muted-foreground"> or drag and drop</span>
-              </Label>
-              <Input
-                id="file-upload"
-                type="file"
-                accept=".csv,.json"
-                className="hidden"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-                data-testid="input-file-upload"
-              />
-              <p className="text-xs text-muted-foreground">CSV or JSON files</p>
-            </div>
-          </div>
-          {file && (
-            <div className="flex items-center gap-2 p-3 bg-muted rounded-md">
-              <FileUp className="w-4 h-4 text-muted-foreground" />
-              <span className="text-sm text-foreground flex-1 truncate">{file.name}</span>
-              <Button variant="ghost" size="sm" onClick={() => setFile(null)}>
-                Remove
-              </Button>
-            </div>
-          )}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-          <Button 
-            onClick={handleUpload} 
-            disabled={!file || uploadMutation.isPending}
-            data-testid="button-submit-upload"
-          >
-            {uploadMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-            Upload
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 type ConfigSaveResult = { recomputed: number; recomputeStatus: string };
 
@@ -499,10 +140,10 @@ function EditConfigDialog({
   const configValid = campaignConfigSchema.safeParse(config).success;
 
   const saveMutation = useMutation({
-    mutationFn: (cfg: CampaignConfig) =>
-      apiRequest("PUT", `/api/campaigns/${campaign.id}/config`, { config: cfg }).then(
-        (r) => r.json() as Promise<ConfigSaveResult>,
-      ),
+    mutationFn: async (cfg: CampaignConfig) => {
+      const r = await apiRequest("PUT", `/api/campaigns/${campaign.id}/config`, { config: cfg });
+      return readJsonOrThrow<ConfigSaveResult>(r);
+    },
     onSuccess: (result) => {
       setConfirmOpen(false);
       if (result.recomputeStatus === "failed") {
@@ -515,9 +156,13 @@ function EditConfigDialog({
       onOpenChange(false);
       onUpdate();
     },
-    onError: () => {
+    onError: (err: unknown) => {
       setConfirmOpen(false);
-      toast({ title: "Error", description: "Failed to save campaign config.", variant: "destructive" });
+      toast({
+        title: "Error",
+        description: formatApiError(err, "Failed to save campaign config."),
+        variant: "destructive",
+      });
     },
   });
 
@@ -533,16 +178,16 @@ function EditConfigDialog({
       }),
     onSuccess: () => {
       toast({ title: "Details saved" });
-      // Refresh both detail keys (admin single-string + review-page array key)
-      // and the list prefix so edited instructions appear without a hard reload.
-      // See docs/solutions/.../getqueryfn-querykey-footgun.
       queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${campaign.id}`] });
-      queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${campaign.id}`, "detail", campaign.id] });
       queryClient.invalidateQueries({ queryKey: ["/api/campaigns"] });
       onUpdate();
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to save campaign details.", variant: "destructive" });
+    onError: (err: unknown) => {
+      toast({
+        title: "Error",
+        description: formatApiError(err, "Failed to save campaign details."),
+        variant: "destructive",
+      });
     },
   });
 
@@ -702,10 +347,17 @@ function EditConfigDialog({
   );
 }
 
-function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onUpdate: () => void }) {
+function CampaignCard({
+  campaign,
+  onUpdate,
+}: {
+  campaign: CampaignWithStats;
+  onUpdate: (campaignId?: string) => void;
+}) {
   const { toast } = useToast();
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [pendingStatusAction, setPendingStatusAction] = useState<"archived" | "completed" | null>(null);
 
   const handleCopyLink = async () => {
     const url = `${window.location.origin}/campaigns/${campaign.id}/join`;
@@ -731,14 +383,20 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
   };
 
   const updateStatusMutation = useMutation({
-    mutationFn: (status: string) => 
+    mutationFn: (status: string) =>
       apiRequest("PATCH", `/api/campaigns/${campaign.id}`, { status }),
     onSuccess: () => {
+      setPendingStatusAction(null);
       toast({ title: "Campaign updated" });
-      onUpdate();
+      onUpdate(campaign.id);
     },
-    onError: () => {
-      toast({ title: "Error", description: "Failed to update campaign.", variant: "destructive" });
+    onError: (err: unknown) => {
+      setPendingStatusAction(null);
+      toast({
+        title: "Error",
+        description: formatApiError(err, "Failed to update campaign."),
+        variant: "destructive",
+      });
     },
   });
 
@@ -747,7 +405,10 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
       const response = await fetch(`/api/campaigns/${campaign.id}/export`, {
         credentials: "include",
       });
-      if (!response.ok) throw new Error("Export failed");
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(`${response.status}: ${text || response.statusText}`);
+      }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -755,8 +416,12 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
       a.download = `${campaign.name.replace(/\s+/g, "_")}_export.csv`;
       a.click();
       URL.revokeObjectURL(url);
-    } catch {
-      toast({ title: "Export failed", variant: "destructive" });
+    } catch (err) {
+      toast({
+        title: "Export failed",
+        description: formatApiError(err, "Could not export campaign results."),
+        variant: "destructive",
+      });
     }
   };
 
@@ -780,7 +445,12 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
             </Badge>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" data-testid={`button-campaign-menu-${campaign.id}`}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Campaign actions for ${campaign.name}`}
+                  data-testid={`button-campaign-menu-${campaign.id}`}
+                >
                   <MoreVertical className="w-4 h-4" />
                 </Button>
               </DropdownMenuTrigger>
@@ -813,7 +483,7 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
                   </DropdownMenuItem>
                 )}
                 {campaign.status === "active" && (
-                  <DropdownMenuItem onClick={() => updateStatusMutation.mutate("completed")}>
+                  <DropdownMenuItem onClick={() => setPendingStatusAction("completed")}>
                     <Pause className="w-4 h-4 mr-2" />
                     Mark Complete
                   </DropdownMenuItem>
@@ -832,8 +502,8 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
                   </DropdownMenuItem>
                 )}
                 {campaign.status !== "archived" && (
-                  <DropdownMenuItem 
-                    onClick={() => updateStatusMutation.mutate("archived")}
+                  <DropdownMenuItem
+                    onClick={() => setPendingStatusAction("archived")}
                     className="text-destructive"
                   >
                     <Archive className="w-4 h-4 mr-2" />
@@ -925,13 +595,59 @@ function CampaignCard({ campaign, onUpdate }: { campaign: CampaignWithStats; onU
         campaign={campaign}
         open={configDialogOpen}
         onOpenChange={setConfigDialogOpen}
-        onUpdate={onUpdate}
+        onUpdate={() => onUpdate(campaign.id)}
       />
       <MembersDialog
         campaign={campaign}
         open={membersOpen}
         onOpenChange={setMembersOpen}
       />
+      <AlertDialog
+        open={pendingStatusAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingStatusAction(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingStatusAction === "archived"
+                ? `Archive "${campaign.name}"?`
+                : `Mark "${campaign.name}" complete?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingStatusAction === "archived"
+                ? "Archiving immediately locks reviewers out of submitting new votes and editing existing votes in this campaign. You can restore it to active at any time."
+                : "Marking this campaign complete pauses active reviewing on the reviewer home page. Existing votes, reports, and exports remain accessible."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={updateStatusMutation.isPending}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                if (pendingStatusAction) {
+                  updateStatusMutation.mutate(pendingStatusAction);
+                }
+              }}
+              disabled={updateStatusMutation.isPending}
+              className={
+                pendingStatusAction === "archived"
+                  ? "bg-[#E21C52] hover:bg-[#c81848] text-white"
+                  : ""
+              }
+              data-testid={`button-confirm-status-${pendingStatusAction ?? "action"}-${campaign.id}`}
+            >
+              {updateStatusMutation.isPending && (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              )}
+              {pendingStatusAction === "archived" ? "Archive Campaign" : "Mark Complete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }
@@ -942,12 +658,16 @@ export default function AdminCampaigns() {
     queryKey: ["/api/campaigns"],
   });
 
-  const handleRefresh = () => {
+  const handleRefresh = (campaignId?: string) => {
     queryClient.invalidateQueries({ queryKey: ["/api/campaigns"] });
-    // Status/config/archive changes re-tier evidence and gate voting — refresh
-    // the reviewer-facing lists too so they don't show stale state (#11).
     queryClient.invalidateQueries({ queryKey: ["/api/users/me/votes"] });
     queryClient.invalidateQueries({ queryKey: ["/api/users/me/stats"] });
+    if (campaignId) {
+      queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/report`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/adjudications`] });
+      queryClient.invalidateQueries({ queryKey: [`/api/campaigns/${campaignId}/next-pair`] });
+    }
   };
 
   // Archived section is collapsed by default to declutter; the choice persists

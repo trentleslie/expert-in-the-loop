@@ -1,5 +1,6 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { Link } from "wouter";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -18,7 +19,13 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { CampaignConfigEditor } from "@/components/CampaignConfigEditor";
 import { SampleSizePlanner, type StudyPlanValues } from "@/components/competition/SampleSizePlanner";
-import { canDirectUploadTabular } from "@/lib/competitionHelpers";
+import {
+  canDirectUploadTabular,
+  formatApiError,
+  readJsonOrThrow,
+  summarizeDelimitedText,
+  validateUploadFileSize,
+} from "@/lib/competitionHelpers";
 import {
   DEFAULT_CAMPAIGN_CONFIG,
   campaignConfigSchema,
@@ -29,10 +36,10 @@ import { normalizeBiomapperPayload } from "@shared/biomapperIngest";
 import type { CampaignTemplate } from "@shared/schema";
 import type { SampleSizeResponse } from "@shared/statsTypes";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
-  CheckCircle2,
   FileUp,
   Layers,
   Loader2,
@@ -61,31 +68,6 @@ const STEPS: { id: WizardStep; title: string }[] = [
   { id: 4, title: "Sample Size & Launch" },
 ];
 
-function parseDelimitedPreview(text: string): { columns: string[]; rowCount: number; samples: { sourceText: string; targetText: string | null; itemShape: string }[] } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
-  if (lines.length === 0) return { columns: [], rowCount: 0, samples: [] };
-  const firstLine = lines[0];
-  const delim = (firstLine.match(/\t/g) || []).length > (firstLine.match(/,/g) || []).length ? "\t" : ",";
-  const columns = firstLine.split(delim).map((c) => c.trim().replace(/^"|"$/g, ""));
-  const srcIdx = columns.findIndex((c) =>
-    ["source_text", "sourcetext", "a_name", "left_name", "name"].includes(c.toLowerCase()),
-  );
-  const tgtIdx = columns.findIndex((c) =>
-    ["target_text", "targettext", "b_name", "right_name"].includes(c.toLowerCase()),
-  );
-  const samples = lines.slice(1, 4).map((line) => {
-    const parts = line.split(delim).map((c) => c.trim().replace(/^"|"$/g, ""));
-    const src = srcIdx >= 0 ? parts[srcIdx] || parts[0] || "Item" : parts[0] || "Item";
-    const tgt = tgtIdx >= 0 && parts[tgtIdx] ? parts[tgtIdx] : null;
-    return {
-      sourceText: src,
-      targetText: tgt,
-      itemShape: tgt ? "pair" : "unmapped",
-    };
-  });
-  return { columns, rowCount: Math.max(0, lines.length - 1), samples };
-}
-
 export function CampaignSetupWizard({
   onSuccess,
   triggerLabel = "New Campaign Wizard",
@@ -98,6 +80,7 @@ export function CampaignSetupWizard({
   const { toast } = useToast();
   const [open, setOpen] = useState(defaultOpen);
   const [step, setStep] = useState<WizardStep>(1);
+  const dialogContentRef = useRef<HTMLDivElement>(null);
 
   // Step 1 state
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("custom");
@@ -110,19 +93,33 @@ export function CampaignSetupWizard({
   const [stagedUpload, setStagedUpload] = useState<StagedUploadSummary | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileReadSeqRef = useRef(0);
 
   // Step 3 state
   const [config, setConfig] = useState<CampaignConfig>(DEFAULT_CAMPAIGN_CONFIG);
 
   // Step 4 state
   const [sampleSizeResult, setSampleSizeResult] = useState<SampleSizeResponse | null>(null);
+  const [latestStudyPlan, setLatestStudyPlan] = useState<StudyPlanValues | null>(null);
+
+  // Partial-failure recovery state (prevents duplicate orphan campaigns on retry)
+  const [createdCampaign, setCreatedCampaign] = useState<{ id: string; name: string } | null>(null);
+  const [uploadedCampaignId, setUploadedCampaignId] = useState<string | null>(null);
+  const [partialFailureMsg, setPartialFailureMsg] = useState<string | null>(null);
 
   const { data: templates = [], isLoading: templatesLoading } = useQuery<CampaignTemplate[]>({
     queryKey: ["/api/campaign-templates"],
     enabled: open,
   });
 
+  useEffect(() => {
+    if (dialogContentRef.current) {
+      dialogContentRef.current.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, [step]);
+
   const resetWizard = () => {
+    fileReadSeqRef.current++;
     setStep(1);
     setSelectedTemplateId("custom");
     setName("");
@@ -131,8 +128,13 @@ export function CampaignSetupWizard({
     setInstructions("");
     setStagedUpload(null);
     setUploadError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
     setConfig(DEFAULT_CAMPAIGN_CONFIG);
     setSampleSizeResult(null);
+    setLatestStudyPlan(null);
+    setCreatedCampaign(null);
+    setUploadedCampaignId(null);
+    setPartialFailureMsg(null);
   };
 
   const applyTemplate = (template: CampaignTemplate | null) => {
@@ -150,13 +152,21 @@ export function CampaignSetupWizard({
   };
 
   const handleFileSelected = (file: File | null) => {
+    const seq = ++fileReadSeqRef.current;
     setUploadError(null);
     if (!file) {
       setStagedUpload(null);
       return;
     }
+    const sizeErr = validateUploadFileSize(file);
+    if (sizeErr) {
+      setUploadError(sizeErr);
+      setStagedUpload(null);
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (seq !== fileReadSeqRef.current) return;
       const text = String(e.target?.result ?? "");
       const trimmed = text.trim();
       const isJson =
@@ -196,7 +206,7 @@ export function CampaignSetupWizard({
         return;
       }
 
-      const preview = parseDelimitedPreview(text);
+      const preview = summarizeDelimitedText(text);
       if (preview.rowCount === 0) {
         setUploadError("No data rows found in this tabular file.");
         setStagedUpload(null);
@@ -207,53 +217,80 @@ export function CampaignSetupWizard({
         file,
         format: schema.detectedSchema,
         itemCount: preview.rowCount,
-        unmappedCount: preview.samples.filter((s) => !s.targetText).length,
+        unmappedCount: preview.unmappedCount,
         warmupCount: 0,
         sentinelCount: 0,
         sampleItems: preview.samples,
       });
+    };
+    reader.onerror = () => {
+      if (seq !== fileReadSeqRef.current) return;
+      setUploadError("Failed to read file. Please try again.");
+      setStagedUpload(null);
     };
     reader.readAsText(file);
   };
 
   const launchMutation = useMutation({
     mutationFn: async ({ activate }: { activate: boolean }) => {
-      const parsedCfg = campaignConfigSchema.safeParse(config);
+      setPartialFailureMsg(null);
+      const effectiveConfig: CampaignConfig = latestStudyPlan
+        ? { ...config, studyPlan: latestStudyPlan }
+        : config;
+      const parsedCfg = campaignConfigSchema.safeParse(effectiveConfig);
       if (!parsedCfg.success) {
         throw new Error(parsedCfg.error.issues[0]?.message || "Invalid campaign configuration.");
       }
 
-      const createRes = await apiRequest("POST", "/api/campaigns", {
-        name: name.trim(),
-        description: description.trim() || undefined,
-        campaignType: campaignType.trim(),
-        instructions: instructions.trim() || undefined,
-        config: parsedCfg.data,
-      });
-      const created = (await createRes.json()) as { id: string; name: string };
+      let targetCampaign = createdCampaign;
+      if (!targetCampaign) {
+        const createRes = await apiRequest("POST", "/api/campaigns", {
+          name: name.trim(),
+          description: description.trim() || undefined,
+          campaignType: campaignType.trim(),
+          instructions: instructions.trim() || undefined,
+          config: parsedCfg.data,
+        });
+        targetCampaign = await readJsonOrThrow<{ id: string; name: string }>(createRes);
+        setCreatedCampaign(targetCampaign);
+      }
 
       let uploadedCount = 0;
-      if (stagedUpload) {
+      if (stagedUpload && uploadedCampaignId !== targetCampaign.id) {
         const formData = new FormData();
         formData.append("file", stagedUpload.file);
-        const uploadRes = await fetch(`/api/campaigns/${created.id}/pairs`, {
+        const uploadRes = await fetch(`/api/campaigns/${targetCampaign.id}/pairs`, {
           method: "POST",
           body: formData,
           credentials: "include",
         });
         if (!uploadRes.ok) {
           const errText = await uploadRes.text();
-          throw new Error(`Campaign created, but upload failed: ${errText}`);
+          const cleanErr = formatApiError(
+            `${uploadRes.status}: ${errText}`,
+            "Upload failed after creating the campaign.",
+          );
+          setPartialFailureMsg(cleanErr);
+          throw new Error(`Campaign created, but upload failed: ${cleanErr}`);
         }
-        const uploadData = (await uploadRes.json()) as { count?: number };
+        const uploadData = await readJsonOrThrow<{ count?: number }>(uploadRes);
         uploadedCount = uploadData.count ?? stagedUpload.itemCount;
+        setUploadedCampaignId(targetCampaign.id);
+      } else if (stagedUpload && uploadedCampaignId === targetCampaign.id) {
+        uploadedCount = stagedUpload.itemCount;
       }
 
       if (activate) {
-        await apiRequest("PATCH", `/api/campaigns/${created.id}`, { status: "active" });
+        try {
+          await apiRequest("PATCH", `/api/campaigns/${targetCampaign.id}`, { status: "active" });
+        } catch (err) {
+          const cleanErr = formatApiError(err, "Failed to activate campaign.");
+          setPartialFailureMsg(cleanErr);
+          throw new Error(`Campaign created, but activation failed: ${cleanErr}`);
+        }
       }
 
-      return { created, uploadedCount, activate };
+      return { created: targetCampaign, uploadedCount, activate };
     },
     onSuccess: ({ created, uploadedCount, activate }) => {
       toast({
@@ -267,10 +304,10 @@ export function CampaignSetupWizard({
       resetWizard();
       onSuccess();
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       toast({
         title: "Setup failed",
-        description: err.message,
+        description: formatApiError(err, "Unable to complete campaign setup."),
         variant: "destructive",
       });
     },
@@ -278,6 +315,15 @@ export function CampaignSetupWizard({
 
   const handlePlanChange = (values: StudyPlanValues, res: SampleSizeResponse | null) => {
     setSampleSizeResult(res);
+    setLatestStudyPlan(values);
+    setConfig((prev) => ({
+      ...prev,
+      studyPlan: values,
+    }));
+  };
+
+  const handlePlanDraftChange = (values: StudyPlanValues) => {
+    setLatestStudyPlan(values);
     setConfig((prev) => ({
       ...prev,
       studyPlan: values,
@@ -287,6 +333,8 @@ export function CampaignSetupWizard({
   const step1Valid = name.trim().length > 0 && campaignType.trim().length > 0;
   const configValid = campaignConfigSchema.safeParse(config).success;
   const resolvedCfg = resolveCampaignConfig(config);
+  const currentTargetRaters = latestStudyPlan?.targetRaters ?? resolvedCfg.studyPlan?.targetRaters ?? 3;
+  const minVotesDiffers = resolvedCfg.consensus.minVotes !== currentTargetRaters;
 
   return (
     <Dialog
@@ -305,7 +353,10 @@ export function CampaignSetupWizard({
           {triggerLabel}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto bg-white">
+      <DialogContent
+        ref={dialogContentRef}
+        className="max-w-3xl max-h-[90vh] overflow-y-auto bg-white"
+      >
         <DialogHeader>
           <DialogTitle className="text-lg font-semibold text-[#0B152D]">
             Guided Campaign Setup Wizard
@@ -316,7 +367,7 @@ export function CampaignSetupWizard({
         </DialogHeader>
 
         {/* Linear 4-step stepper */}
-        <div className="grid grid-cols-4 gap-2 py-2 border-y border-border" data-testid="wizard-stepper">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 py-2 border-y border-border" data-testid="wizard-stepper">
           {STEPS.map((s) => {
             const done = step > s.id;
             const current = step === s.id;
@@ -446,6 +497,7 @@ export function CampaignSetupWizard({
                   id="wizard-campaign-name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
+                  maxLength={200}
                   placeholder="e.g., Metabolite Resolution Audit Q4"
                   data-testid="input-campaign-name"
                 />
@@ -456,6 +508,7 @@ export function CampaignSetupWizard({
                   id="wizard-campaign-type"
                   value={campaignType}
                   onChange={(e) => setCampaignType(e.target.value)}
+                  maxLength={100}
                   placeholder="e.g., entity_resolution, cohort_harmonization"
                   data-testid="input-campaign-type"
                 />
@@ -499,12 +552,21 @@ export function CampaignSetupWizard({
               <code className="font-mono text-xs">.tsv</code> file now (BioMapper entity, certificate, harmonize_cohorts, and harmonize_many schemas auto-detect), or skip and upload later.
             </p>
             <div
-              className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors ${
+              role="button"
+              tabIndex={0}
+              aria-label="Upload JSON, CSV, or TSV item bundle"
+              className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#113682] ${
                 stagedUpload
                   ? "border-[#005B33]/50 bg-[#005B33]/5"
                   : "border-border bg-[#FAFBFD] hover:border-[#113682]/50"
               }`}
               onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
               data-testid="wizard-upload-dropzone"
             >
               <input
@@ -512,7 +574,11 @@ export function CampaignSetupWizard({
                 type="file"
                 accept=".json,.csv,.tsv"
                 className="hidden"
-                onChange={(e) => handleFileSelected(e.target.files?.[0] ?? null)}
+                onChange={(e) => {
+                  const selected = e.target.files?.[0] ?? null;
+                  handleFileSelected(selected);
+                  e.target.value = "";
+                }}
                 data-testid="wizard-input-file"
               />
               <FileUp className="w-8 h-8 text-[#113682] mx-auto mb-2" />
@@ -570,7 +636,12 @@ export function CampaignSetupWizard({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => setStagedUpload(null)}
+                      onClick={() => {
+                        fileReadSeqRef.current++;
+                        setStagedUpload(null);
+                        setUploadError(null);
+                        if (fileInputRef.current) fileInputRef.current.value = "";
+                      }}
                       className="h-7 text-xs gap-1"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -613,8 +684,38 @@ export function CampaignSetupWizard({
             <SampleSizePlanner
               initialValues={config.studyPlan}
               onPlanChange={handlePlanChange}
+              onDraftChange={handlePlanDraftChange}
               compact
             />
+
+            {createdCampaign && partialFailureMsg && (
+              <div
+                className="rounded-lg border border-[#E21C52]/40 bg-[#E21C52]/5 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                data-testid="wizard-partial-failure-banner"
+              >
+                <div className="flex items-start gap-2.5 text-xs text-[#0B152D]">
+                  <AlertTriangle className="w-4 h-4 text-[#E21C52] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-[#E21C52]">
+                      Campaign &ldquo;{createdCampaign.name}&rdquo; was created, but a later step failed
+                    </p>
+                    <p className="text-muted-foreground">
+                      {partialFailureMsg}. Retrying below will resume on this existing campaign without creating a duplicate.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0 text-xs border-[#113682]/30 text-[#113682]"
+                >
+                  <Link href={`/admin/campaigns/${createdCampaign.id}/upload`}>
+                    Open Upload Page
+                  </Link>
+                </Button>
+              </div>
+            )}
 
             <Card className="border-border bg-[#FAFBFD]">
               <CardContent className="p-4 space-y-2.5">
@@ -634,6 +735,34 @@ export function CampaignSetupWizard({
                   <div>
                     <dt className="text-muted-foreground">Cognitive Forcing</dt>
                     <dd className="font-mono text-[#0B152D]">{resolvedCfg.blinding.aiVisibility}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">Consensus Min Votes / Raters per Item</dt>
+                    <dd className="flex flex-wrap items-center gap-2 text-[#0B152D]">
+                      <span className="font-mono">
+                        Min votes: {resolvedCfg.consensus.minVotes} | Raters / item: {currentTargetRaters}
+                      </span>
+                      {minVotesDiffers && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 px-2 text-[11px] border-[#113682]/30 text-[#113682]"
+                          onClick={() =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              consensus: {
+                                ...prev.consensus,
+                                minVotes: currentTargetRaters,
+                              },
+                            }))
+                          }
+                          data-testid="button-sync-min-votes"
+                        >
+                          Sync min votes to {currentTargetRaters}
+                        </Button>
+                      )}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">Reason Taxonomy</dt>

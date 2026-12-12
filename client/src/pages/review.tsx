@@ -18,11 +18,15 @@ import {
 } from "@/components/competition/ReviewEvidenceCard";
 import {
   buildInitialVoteBody,
+  formatApiError,
   formatDraftVoteSummary,
   formatInitialVoteSummary,
+  formatScoringModeLabel,
   formatWarmupExpected,
+  getCandidateDispositionForKey,
   isClientRejectionVote,
   parseInitialVoteToDraft,
+  readJsonOrThrow,
   type DraftVote,
 } from "@/lib/competitionHelpers";
 import {
@@ -88,9 +92,12 @@ export default function ReviewPage() {
   const [selectedReasonCodes, setSelectedReasonCodes] = useState<string[]>([]);
   const [reasonValidationError, setReasonValidationError] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
-  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(true);
+  const [instructionsTouched, setInstructionsTouched] = useState(false);
   const [lastWarmupFeedback, setLastWarmupFeedback] = useState<WarmupFeedback | null>(null);
   const [exclusionFlagged, setExclusionFlagged] = useState<Record<string, boolean>>({});
+  const [submittedPairId, setSubmittedPairId] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
   const [revealedOverride, setRevealedOverride] = useState<{
     pairId: string;
     pair: Pair;
@@ -100,8 +107,13 @@ export default function ReviewPage() {
 
   const reasonSectionRef = useRef<HTMLDivElement>(null);
 
-  const { data: campaign } = useQuery<Campaign>({
-    queryKey: [`/api/campaigns/${campaignId}`, "detail", campaignId],
+  const {
+    data: campaign,
+    isLoading: campaignLoading,
+    isError: campaignError,
+    error: campaignErrorObj,
+  } = useQuery<Campaign>({
+    queryKey: [`/api/campaigns/${campaignId}`],
     enabled: !!campaignId,
   });
 
@@ -111,15 +123,17 @@ export default function ReviewPage() {
   const {
     data: pairData,
     isLoading: pairLoading,
+    isFetching: pairFetching,
     refetch: refetchPair,
     isError: pairError,
     error: pairErrorObj,
   } = useQuery<NextPairResponse>({
-    queryKey: [`/api/campaigns/${campaignId}/next-pair`, "next-pair", campaignId],
-    enabled: !!campaignId,
+    queryKey: [`/api/campaigns/${campaignId}/next-pair`],
+    enabled: !!campaignId && !!campaign,
   });
 
   const basePair = pairData?.pair ?? null;
+  const serializedInitialVote = JSON.stringify(pairData?.initialVote ?? null);
   const hasRevealOverride = Boolean(
     basePair && revealedOverride && revealedOverride.pairId === basePair.id,
   );
@@ -145,6 +159,26 @@ export default function ReviewPage() {
     [exclusionMembers, exclusionFlagged],
   );
 
+  // Clear submitted guard whenever the loaded pair changes
+  useEffect(() => {
+    if (basePair?.id && submittedPairId && basePair.id !== submittedPairId) {
+      setSubmittedPairId(null);
+    } else if (!basePair && submittedPairId) {
+      setSubmittedPairId(null);
+    }
+  }, [basePair?.id, submittedPairId]);
+
+  // Auto-collapse instructions after warmups complete or after first vote (unless manually toggled)
+  useEffect(() => {
+    if (instructionsTouched) return;
+    if (!basePair) return;
+    if (basePair.isWarmup) {
+      setInstructionsOpen(true);
+    } else if (sessionStats.reviewCount > 0) {
+      setInstructionsOpen(false);
+    }
+  }, [basePair?.id, basePair?.isWarmup, sessionStats.reviewCount, instructionsTouched]);
+
   // Reset per-pair state when moving to a new item, or hydrate Stage 2 draft on reload
   useEffect(() => {
     setExclusionFlagged({});
@@ -153,6 +187,7 @@ export default function ReviewPage() {
     setExpertSelectedCode(null);
     setReviewerNotes("");
     setNotesOpen(false);
+    setLiveAnnouncement("");
     setRevealedOverride((prev) => (prev && prev.pairId === basePair?.id ? prev : null));
 
     if (!basePair) {
@@ -183,7 +218,8 @@ export default function ReviewPage() {
     } else {
       setDraftVote(null);
     }
-  }, [basePair?.id, pairData?.aiRevealed, pairData?.initialVote, scoring.mode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [basePair?.id, pairData?.aiRevealed, serializedInitialVote, scoring.mode]);
 
   const toggleExclusion = useCallback(
     (id: string) => {
@@ -208,11 +244,11 @@ export default function ReviewPage() {
       const response = await apiRequest("POST", `/api/pairs/${pairId}/reveal`, {
         initialVote,
       });
-      return (await response.json()) as {
+      return readJsonOrThrow<{
         pair: Pair;
         aiRevealed: boolean;
         initialVote: Record<string, unknown>;
-      };
+      }>(response);
     },
     onSuccess: (data, vars) => {
       setRevealedOverride({
@@ -222,16 +258,19 @@ export default function ReviewPage() {
         initialVote: data.initialVote,
       });
       setReasonValidationError(false);
+      setLiveAnnouncement(
+        "Stage 1 judgment locked. AI evidence is now unlocked inline. Confirm or revise your final vote.",
+      );
       toast({
         title: "Stage 1 judgment locked",
         description: "AI evidence is now unlocked inline. Confirm or revise your final vote.",
         duration: 2400,
       });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast({
         title: "Reveal failed",
-        description: error?.message || "Failed to lock Stage 1 judgment.",
+        description: formatApiError(error, "Failed to lock Stage 1 judgment."),
         variant: "destructive",
       });
     },
@@ -270,11 +309,15 @@ export default function ReviewPage() {
         warmupFeedback?: WarmupFeedback | null;
       } | null>;
     },
-    onSuccess: (data) => {
+    onSuccess: (data, vars) => {
+      setSubmittedPairId(vars.pairId);
       setSessionStats((prev) => ({
         reviewCount: prev.reviewCount + 1,
         streak: prev.streak + 1,
       }));
+      if (!instructionsTouched && !activePair?.isWarmup) {
+        setInstructionsOpen(false);
+      }
       setDraftVote(null);
       setExpertSelectedCode(null);
       setReviewerNotes("");
@@ -306,10 +349,10 @@ export default function ReviewPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/users/me/stats"] });
       queryClient.invalidateQueries({ queryKey: ["/api/campaigns"] });
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast({
         title: "Submission error",
-        description: error?.message || "Failed to submit vote.",
+        description: formatApiError(error, "Failed to submit vote."),
         variant: "destructive",
       });
     },
@@ -317,7 +360,8 @@ export default function ReviewPage() {
 
   const skipMutation = useMutation({
     mutationFn: async (pairId: string) => apiRequest("POST", `/api/pairs/${pairId}/skip`, {}),
-    onSuccess: () => {
+    onSuccess: (_data, pairId) => {
+      setSubmittedPairId(pairId);
       setSessionStats((prev) => ({ ...prev, streak: 0 }));
       setDraftVote(null);
       setExpertSelectedCode(null);
@@ -327,24 +371,34 @@ export default function ReviewPage() {
       setRevealedOverride(null);
       refetchPair();
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast({
         title: "Skip failed",
-        description: error?.message || "Failed to skip item.",
+        description: formatApiError(error, "Failed to skip item."),
         variant: "destructive",
       });
     },
   });
 
   const isSubmitting =
-    voteMutation.isPending || skipMutation.isPending || revealMutation.isPending;
+    voteMutation.isPending ||
+    skipMutation.isPending ||
+    revealMutation.isPending ||
+    pairFetching ||
+    Boolean(basePair?.id && submittedPairId === basePair.id);
 
-  const requiresReasonNow = Boolean(
+  const availableReasonCodes = reasonTaxonomy.codes ?? [];
+  const showReasonTagOnReject = Boolean(
     activePair &&
       !activePair.isWarmup &&
       !needsReveal &&
       reasonTaxonomy.enabled &&
       reasonTaxonomy.requireReasonOnReject &&
+      availableReasonCodes.length > 0,
+  );
+
+  const requiresReasonNow = Boolean(
+    showReasonTagOnReject &&
       isClientRejectionVote(scoring.mode, draftVote, config),
   );
 
@@ -413,9 +467,17 @@ export default function ReviewPage() {
   // Keyboard-driven rapid triage across all modes
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-      const activeTag = (document.activeElement as HTMLElement)?.tagName;
-      if (activeTag === "TEXTAREA" || activeTag === "INPUT") return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeTag = activeEl?.tagName;
+      if (
+        activeTag === "TEXTAREA" ||
+        activeTag === "INPUT" ||
+        activeTag === "SELECT" ||
+        activeEl?.isContentEditable
+      ) {
+        return;
+      }
       if (!activePair || isSubmitting) return;
 
       if (e.key === "Enter" && draftVote) {
@@ -450,7 +512,7 @@ export default function ReviewPage() {
         const numKey = parseInt(e.key, 10);
         if (
           !Number.isNaN(numKey) &&
-          numKey >= Math.max(scoring.numeric.min, 1) &&
+          numKey >= Math.max(scoring.numeric.min, 0) &&
           numKey <= Math.min(scoring.numeric.max, 9)
         ) {
           e.preventDefault();
@@ -466,6 +528,17 @@ export default function ReviewPage() {
             type: "candidate_selection",
             value: { selectedId: cands[idx].id, disposition: "selected" },
           });
+          setReasonValidationError(false);
+          return;
+        }
+        const disp = getCandidateDispositionForKey(e.key);
+        if (disp) {
+          e.preventDefault();
+          setDraftVote({
+            type: "candidate_selection",
+            value: { selectedId: null, disposition: disp },
+          });
+          setReasonValidationError(false);
           return;
         }
       } else if (scoring.mode === "sssom_relation") {
@@ -501,8 +574,9 @@ export default function ReviewPage() {
     campaignTotal > 0 ? Math.round((campaignReviewed / campaignTotal) * 100) : 0;
   const warmupRemaining = pairData?.warmupRemaining ?? 0;
 
-  if (pairError) {
-    if (classifyReviewError(pairErrorObj) === "access") {
+  const loadErrorObj = campaignError ? campaignErrorObj : pairErrorObj;
+  if (campaignError || pairError) {
+    if (classifyReviewError(loadErrorObj) === "access") {
       return (
         <div className="min-h-screen bg-[#FAFBFD] flex items-center justify-center p-6">
           <Card className="max-w-md w-full border-border bg-white">
@@ -532,7 +606,7 @@ export default function ReviewPage() {
               Unable to load review queue
             </h2>
             <p className="text-sm text-muted-foreground mb-5">
-              {(pairErrorObj as Error)?.message || "Please try again."}
+              {formatApiError(loadErrorObj, "Please try again.")}
             </p>
             <Button onClick={() => refetchPair()} data-testid="button-retry">
               Try Again
@@ -553,7 +627,10 @@ export default function ReviewPage() {
 
   return (
     <div className="min-h-screen bg-[#FAFBFD]">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-5 space-y-4">
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+      <div className="max-w-3xl mx-auto px-1 sm:px-4 py-5 space-y-4">
         {/* Slim Progress Header */}
         <header className="space-y-2.5">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -578,9 +655,9 @@ export default function ReviewPage() {
                   </h1>
                   <Badge
                     variant="outline"
-                    className="text-[11px] font-mono bg-white border-border text-[#113682]"
+                    className="text-[11px] font-medium bg-white border-border text-[#113682]"
                   >
-                    {scoring.mode}
+                    {formatScoringModeLabel(scoring.mode)}
                   </Badge>
                 </div>
                 <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
@@ -617,7 +694,11 @@ export default function ReviewPage() {
                   variant="outline"
                   size="sm"
                   className="h-8 gap-1.5 text-xs bg-white"
-                  onClick={() => setInstructionsOpen((o) => !o)}
+                  aria-expanded={instructionsOpen}
+                  onClick={() => {
+                    setInstructionsTouched(true);
+                    setInstructionsOpen((o) => !o);
+                  }}
                   data-testid="button-toggle-instructions"
                 >
                   <FileText className="w-3.5 h-3.5 text-[#113682]" />
@@ -692,9 +773,9 @@ export default function ReviewPage() {
         )}
 
         {/* Single-Focus Centered Review Card */}
-        {pairLoading ? (
+        {campaignLoading || !campaign || pairLoading ? (
           <Card className="border-border bg-white">
-            <CardContent className="p-6 space-y-4">
+            <CardContent className="p-4 sm:p-6 space-y-4">
               <Skeleton className="h-5 w-48" />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <Skeleton className="h-36" />
@@ -727,7 +808,7 @@ export default function ReviewPage() {
           </Card>
         ) : (
           <Card className="border-border bg-white shadow-sm" data-testid="card-focus-review">
-            <CardContent className="p-5 sm:p-6 space-y-5">
+            <CardContent className="p-3 sm:p-5 space-y-5">
               {/* Warmup Banner */}
               {activePair.isWarmup && (
                 <div
@@ -820,6 +901,7 @@ export default function ReviewPage() {
                   hideEmbeddedSubmit
                   hideCertificateCard
                   showKeyboardHints
+                  showReasonTagOnReject={showReasonTagOnReject}
                   binaryValue={draftVote?.type === "binary" ? draftVote.value : null}
                   onBinarySelect={(val: BinaryValue) => {
                     setDraftVote({ type: "binary", value: val });
@@ -910,6 +992,7 @@ export default function ReviewPage() {
                             type="button"
                             size="sm"
                             variant={isSelected ? "default" : "outline"}
+                            aria-pressed={isSelected}
                             className={`h-8 text-xs ${
                               isSelected
                                 ? "bg-[#113682] hover:bg-[#0d2b69] text-white border-[#113682]"
@@ -930,11 +1013,12 @@ export default function ReviewPage() {
                         );
                       })}
                     </div>
-                    {reasonValidationError && selectedReasonCodes.length === 0 && (
-                      <p className="text-xs text-[#E21C52] font-medium" data-testid="text-reason-error">
-                        Please select at least one reason code to justify this rejection or override.
-                      </p>
-                    )}
+                    {(reasonValidationError || missingRequiredReason) &&
+                      selectedReasonCodes.length === 0 && (
+                        <p className="text-xs text-[#E21C52] font-medium" data-testid="text-reason-error">
+                          Select at least one reason code above to justify this rejection or override before submitting.
+                        </p>
+                      )}
                   </div>
                 )}
 
@@ -1067,7 +1151,18 @@ export default function ReviewPage() {
               scoring.mode === "candidate_selection" ||
               scoring.mode === "sssom_relation" ||
               scoring.mode === "certificate_review") && (
-              <span><kbd className="px-1 py-0.5 bg-white border border-border rounded font-mono">1-9</kbd> Select option</span>
+              <span>
+                <kbd className="px-1 py-0.5 bg-white border border-border rounded font-mono">
+                  {scoring.mode === "numeric" && scoring.numeric.min === 0 ? "0-9" : "1-9"}
+                </kbd>{" "}
+                Select option
+              </span>
+            )}
+            {scoring.mode === "candidate_selection" && (
+              <span>
+                <kbd className="px-1 py-0.5 bg-white border border-border rounded font-mono">N/M/X/U</kbd>{" "}
+                Dispositions
+              </span>
             )}
             <span><kbd className="px-1 py-0.5 bg-white border border-border rounded font-mono">Enter</kbd> {needsReveal ? "Lock & reveal" : "Confirm"}</span>
             <span><kbd className="px-1 py-0.5 bg-white border border-border rounded font-mono">Down</kbd> Skip</span>

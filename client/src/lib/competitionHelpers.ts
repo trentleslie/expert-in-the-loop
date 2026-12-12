@@ -466,3 +466,392 @@ export function summarizeVerificationScorecard(stats: {
     sentinelTotal,
   };
 }
+
+export const MAX_CLIENT_UPLOAD_BYTES = 9.5 * 1024 * 1024;
+
+export function validateUploadFileSize(file: File): string | null {
+  if (file.size > MAX_CLIENT_UPLOAD_BYTES) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    return `File is too large (${mb} MB). Maximum supported upload size is 9.5 MB.`;
+  }
+  return null;
+}
+
+const SCORING_MODE_LABELS: Record<string, string> = {
+  binary: "Binary Match",
+  numeric: "Numeric Scale",
+  partition: "Concept Partition",
+  exclusion: "Member Exclusion",
+  candidate_selection: "Candidate Selection",
+  sssom_relation: "SSSOM Relation",
+  certificate_review: "Certificate Review",
+};
+
+export function formatScoringModeLabel(mode: string): string {
+  return SCORING_MODE_LABELS[mode] ?? humanizeKey(mode);
+}
+
+/**
+ * Formats raw snake_case or UPPER_SNAKE_CASE status/enum tokens cleanly for display
+ * without altering CURIEs (e.g. CHEBI:15377), URLs, or mixed alphanumeric IDs.
+ */
+export function formatHumanToken(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return trimmed;
+  if (/^[A-Z]+(?:_[A-Z]+)+$/.test(trimmed)) {
+    const lower = trimmed.toLowerCase().replace(/_/g, " ");
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  }
+  if (/^[a-z]+(?:_[a-z]+)+$/.test(trimmed)) {
+    const spaced = trimmed.replace(/_/g, " ");
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  }
+  return trimmed;
+}
+
+export const CANDIDATE_DISPOSITION_SHORTCUTS: Record<
+  string,
+  Exclude<CandidateVotePayload["disposition"], "selected">
+> = {
+  n: "none_match",
+  m: "mixture",
+  x: "unmappable",
+  u: "unsure",
+};
+
+const DISPOSITION_TO_SHORTCUT: Record<string, string> = {
+  none_match: "N",
+  mixture: "M",
+  unmappable: "X",
+  unsure: "U",
+};
+
+export function getCandidateDispositionForKey(
+  key: string,
+): Exclude<CandidateVotePayload["disposition"], "selected"> | null {
+  return CANDIDATE_DISPOSITION_SHORTCUTS[key.toLowerCase()] ?? null;
+}
+
+export function getShortcutKeyForCandidateDisposition(disposition: string): string | null {
+  return DISPOSITION_TO_SHORTCUT[disposition] ?? null;
+}
+
+function isLikelyHtml(text: string): boolean {
+  const lower = text.trimStart().toLowerCase();
+  return (
+    lower.startsWith("<!doctype") ||
+    lower.startsWith("<html") ||
+    lower.includes("<body") ||
+    lower.includes("<head") ||
+    lower.includes("</html>")
+  );
+}
+
+function humanMessageForStatus(status: number): string | null {
+  switch (status) {
+    case 401:
+      return "Your session has expired. Please sign in again and retry.";
+    case 403:
+      return "You do not have permission to perform this action.";
+    case 404:
+      return "The requested resource could not be found.";
+    case 413:
+      return "Upload is too large for the server limit. Try a smaller file or split the upload.";
+    case 502:
+      return "The server gateway returned an error (502). Please retry in a moment.";
+    case 503:
+      return "The service is temporarily unavailable (503). Please retry in a moment.";
+    case 504:
+      return "The server timed out while processing the request (504). Please retry.";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Formats API and network errors into clean, human-readable text without
+ * leaking raw JSON braces, HTML proxy error pages, or em dashes.
+ */
+export function formatApiError(
+  err: unknown,
+  fallback = "Something went wrong. Please try again.",
+): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : "";
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+
+  if (err instanceof SyntaxError || /^unexpected token/i.test(trimmed)) {
+    return "The server returned an unexpected response format. Please retry.";
+  }
+
+  let status: number | null = null;
+  let body = trimmed;
+  const statusMatch = /^(\d{3}):\s*([\s\S]*)$/.exec(trimmed);
+  if (statusMatch) {
+    status = Number(statusMatch[1]);
+    body = statusMatch[2].trim();
+  }
+
+  if (isLikelyHtml(body)) {
+    if (status !== null) {
+      return humanMessageForStatus(status) ?? `Server returned an unexpected error (${status}). Please retry.`;
+    }
+    return "The server returned an unexpected HTML error page. Please retry.";
+  }
+
+  if (body.startsWith("{") || body.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(body) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const msg =
+          typeof rec.message === "string"
+            ? rec.message.trim()
+            : typeof rec.error === "string"
+              ? rec.error.trim()
+              : "";
+        if (msg) {
+          return msg.replace(/\u2014/g, "-");
+        }
+      }
+    } catch {
+      // fall through to status/plain handling
+    }
+    if (status !== null) {
+      return humanMessageForStatus(status) ?? `Request failed (${status}).`;
+    }
+    return fallback;
+  }
+
+  if (status !== null && (status === 413 || status === 502 || status === 503 || status === 504)) {
+    return humanMessageForStatus(status) ?? fallback;
+  }
+
+  if (!body) {
+    return (status !== null ? humanMessageForStatus(status) : null) ?? fallback;
+  }
+
+  return body.replace(/\u2014/g, "-");
+}
+
+/**
+ * Safely reads a Response body as JSON, throwing a clean Error on non-OK
+ * responses or non-JSON proxy interstitials instead of a raw SyntaxError.
+ */
+export async function readJsonOrThrow<T = unknown>(res: Response): Promise<T> {
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`${res.status}: ${text || res.statusText}`);
+  }
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error("The server returned an empty response.");
+  }
+  if (isLikelyHtml(trimmed)) {
+    throw new Error(`${res.status}: ${trimmed}`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error("The server returned an unexpected response format. Please retry.");
+  }
+}
+
+export function extractFilenameFromDisposition(
+  header: string | null,
+  fallback: string,
+): string {
+  if (!header) return fallback;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim());
+      if (decoded) return decoded;
+    } catch {
+      // ignore malformed URI sequence
+    }
+  }
+  const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(header);
+  if (quotedMatch?.[1]?.trim()) {
+    return quotedMatch[1].trim();
+  }
+  const plainMatch = /filename\s*=\s*([^;\s]+)/i.exec(header);
+  if (plainMatch?.[1]?.trim()) {
+    return plainMatch[1].trim();
+  }
+  return fallback;
+}
+
+function detectDelimiterFromHeader(text: string): "," | "\t" {
+  let inQuotes = false;
+  let tabs = 0;
+  let commas = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (!inQuotes && (ch === "\n" || ch === "\r")) {
+      break;
+    }
+    if (!inQuotes) {
+      if (ch === "\t") tabs++;
+      else if (ch === ",") commas++;
+    }
+  }
+  return tabs > commas ? "\t" : ",";
+}
+
+function parseDelimitedMatrix(text: string, delimiter: "," | "\t"): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field.trim());
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") {
+        i++;
+      }
+      row.push(field.trim());
+      field = "";
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((cell) => cell.length > 0)) {
+      rows.push(row);
+    }
+  }
+
+  return rows;
+}
+
+export function sanitizeDelimitedHeaders(rawHeaders: string[]): string[] {
+  const used = new Set<string>();
+  return rawHeaders.map((raw, idx) => {
+    const base = raw.trim() || `Column ${idx + 1}`;
+    if (!used.has(base)) {
+      used.add(base);
+      return base;
+    }
+    let suffix = 2;
+    let candidate = `${base} (${suffix})`;
+    while (used.has(candidate)) {
+      suffix++;
+      candidate = `${base} (${suffix})`;
+    }
+    used.add(candidate);
+    return candidate;
+  });
+}
+
+export function parseDelimitedText(text: string): {
+  columns: string[];
+  rows: Record<string, string>[];
+  delimiter: "," | "\t";
+} {
+  const cleanText = text.replace(/^\uFEFF/, "");
+  if (!cleanText.trim()) {
+    return { columns: [], rows: [], delimiter: "," };
+  }
+  const delimiter = detectDelimiterFromHeader(cleanText);
+  const matrix = parseDelimitedMatrix(cleanText, delimiter);
+  if (matrix.length === 0) {
+    return { columns: [], rows: [], delimiter };
+  }
+  const columns = sanitizeDelimitedHeaders(matrix[0]);
+  const rows: Record<string, string>[] = [];
+  for (let r = 1; r < matrix.length; r++) {
+    const values = matrix[r];
+    const record: Record<string, string> = {};
+    columns.forEach((col, idx) => {
+      record[col] = values[idx] ?? "";
+    });
+    rows.push(record);
+  }
+  return { columns, rows, delimiter };
+}
+
+export function summarizeDelimitedText(text: string): {
+  columns: string[];
+  rowCount: number;
+  unmappedCount: number;
+  samples: { sourceText: string; targetText: string | null; itemShape: string }[];
+} {
+  const parsed = parseDelimitedText(text);
+  if (parsed.columns.length === 0 || parsed.rows.length === 0) {
+    return { columns: parsed.columns, rowCount: 0, unmappedCount: 0, samples: [] };
+  }
+
+  const srcCol =
+    parsed.columns.find((c) =>
+      ["source_text", "sourcetext", "a_name", "left_name", "name"].includes(c.toLowerCase()),
+    ) ?? parsed.columns[0];
+  const tgtCol = parsed.columns.find((c) =>
+    ["target_text", "targettext", "b_name", "right_name"].includes(c.toLowerCase()),
+  );
+
+  let unmappedCount = 0;
+  const samples: { sourceText: string; targetText: string | null; itemShape: string }[] = [];
+
+  for (let i = 0; i < parsed.rows.length; i++) {
+    const row = parsed.rows[i];
+    const src = row[srcCol]?.trim() || row[parsed.columns[0]]?.trim() || "Item";
+    const tgt = tgtCol && row[tgtCol]?.trim() ? row[tgtCol].trim() : null;
+    if (!tgt) {
+      unmappedCount++;
+    }
+    if (samples.length < 3) {
+      samples.push({
+        sourceText: src,
+        targetText: tgt,
+        itemShape: tgt ? "pair" : "unmapped",
+      });
+    }
+  }
+
+  return {
+    columns: parsed.columns,
+    rowCount: parsed.rows.length,
+    unmappedCount,
+    samples,
+  };
+}
