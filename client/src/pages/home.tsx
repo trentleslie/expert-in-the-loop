@@ -157,9 +157,9 @@ function CampaignCard({
   return (
     <Card className="border-card-border hover-elevate active-elevate-2 transition-all" data-testid={`card-campaign-${campaign.id}`}>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
           <div className="flex-1 min-w-0">
-            <CardTitle className="text-base font-medium truncate" data-testid={`text-campaign-name-${campaign.id}`}>
+            <CardTitle className="text-base font-medium line-clamp-2 sm:truncate" data-testid={`text-campaign-name-${campaign.id}`}>
               {campaign.name}
             </CardTitle>
             {campaign.description && (
@@ -168,7 +168,7 @@ function CampaignCard({
               </CardDescription>
             )}
           </div>
-          <div className="flex items-center gap-1 flex-shrink-0">
+          <div className="flex items-center gap-1 flex-wrap sm:flex-nowrap flex-shrink-0">
             <Badge
               variant="outline"
               className={`text-xs ${getStatusColor(campaign.status)}`}
@@ -434,7 +434,7 @@ export default function HomePage() {
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-medium text-foreground">Your campaigns</h2>
               {isAdmin && (
                 <Link href="/admin/campaigns">

@@ -110,6 +110,7 @@ export default function ReviewPage() {
   const {
     data: campaign,
     isLoading: campaignLoading,
+    refetch: refetchCampaign,
     isError: campaignError,
     error: campaignErrorObj,
   } = useQuery<Campaign>({
@@ -608,7 +609,10 @@ export default function ReviewPage() {
             <p className="text-sm text-muted-foreground mb-5">
               {formatApiError(loadErrorObj, "Please try again.")}
             </p>
-            <Button onClick={() => refetchPair()} data-testid="button-retry">
+            <Button
+              onClick={() => (campaignError ? refetchCampaign() : refetchPair())}
+              data-testid="button-retry"
+            >
               Try Again
             </Button>
           </CardContent>

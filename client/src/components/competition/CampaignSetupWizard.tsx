@@ -316,18 +316,20 @@ export function CampaignSetupWizard({
   const handlePlanChange = (values: StudyPlanValues, res: SampleSizeResponse | null) => {
     setSampleSizeResult(res);
     setLatestStudyPlan(values);
-    setConfig((prev) => ({
-      ...prev,
-      studyPlan: values,
-    }));
   };
 
   const handlePlanDraftChange = (values: StudyPlanValues) => {
     setLatestStudyPlan(values);
-    setConfig((prev) => ({
-      ...prev,
-      studyPlan: values,
-    }));
+  };
+
+  const goToStep = (next: WizardStep) => {
+    if (step === 4 && next !== 4 && latestStudyPlan) {
+      setConfig((prev) => ({
+        ...prev,
+        studyPlan: latestStudyPlan,
+      }));
+    }
+    setStep(next);
   };
 
   const step1Valid = name.trim().length > 0 && campaignType.trim().length > 0;
@@ -377,7 +379,7 @@ export function CampaignSetupWizard({
                 type="button"
                 onClick={() => {
                   if (s.id < step || (s.id > 1 && step1Valid)) {
-                    setStep(s.id);
+                    goToStep(s.id);
                   }
                 }}
                 className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors ${
@@ -802,7 +804,7 @@ export function CampaignSetupWizard({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setStep((s) => (s - 1) as WizardStep)}
+                onClick={() => goToStep((step - 1) as WizardStep)}
                 className="gap-1.5"
                 data-testid="wizard-button-back"
               >
@@ -820,7 +822,7 @@ export function CampaignSetupWizard({
             {step < 4 ? (
               <Button
                 type="button"
-                onClick={() => setStep((s) => (s + 1) as WizardStep)}
+                onClick={() => goToStep((step + 1) as WizardStep)}
                 disabled={(step === 1 && !step1Valid) || (step === 3 && !configValid)}
                 className="gap-1.5 bg-[#113682] hover:bg-[#0d2b69] text-white"
                 data-testid="wizard-button-next"
