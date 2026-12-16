@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useParams } from "wouter";
+import { useLocation, useParams, Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  AlertTriangle,
   ArrowLeft,
   Search,
   ChevronLeft,
@@ -48,9 +49,21 @@ import {
   ListFilter,
   Download,
   X,
+  FileBarChart2,
+  Scale,
 } from "lucide-react";
+import { useAuth } from "@/lib/auth";
+import { useToast } from "@/hooks/use-toast";
+import {
+  extractFilenameFromDisposition,
+  formatApiError,
+  formatMetadataValue,
+  formatVotePayloadSummary,
+  humanizeKey,
+  readJsonOrThrow,
+} from "@/lib/competitionHelpers";
 import type { Campaign, Pair, Vote, User } from "@shared/schema";
-import type { EvidenceStatus } from "@shared/campaignConfig";
+import type { CampaignConfig, EvidenceStatus } from "@shared/campaignConfig";
 import {
   EVIDENCE_TIER_META,
   EVIDENCE_TIER_ORDER,
@@ -95,19 +108,20 @@ type PairDetails = {
  */
 function MetadataBadges({ metadata }: { metadata: unknown }) {
   if (!metadata || typeof metadata !== "object") return null;
-  const entries = Object.entries(metadata as Record<string, unknown>).filter(
-    ([, v]) => v !== "" && v != null,
-  );
+  const entries = Object.entries(metadata as Record<string, unknown>)
+    .filter(([key, v]) => key !== "members" && v !== "" && v != null)
+    .map(([key, v]) => ({ key, label: humanizeKey(key), text: formatMetadataValue(v) }))
+    .filter((entry) => entry.text.length > 0);
   if (entries.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1 mt-2">
-      {entries.map(([key, value]) => (
+      {entries.map((entry) => (
         <Badge
-          key={key}
+          key={entry.key}
           variant="secondary"
           className="text-xs max-w-full break-words whitespace-normal font-normal"
         >
-          {key}: {String(value)}
+          {entry.label}: {entry.text}
         </Badge>
       ))}
     </div>
@@ -162,7 +176,16 @@ function SortableHead({
 }
 
 /** A single vote in the supersession chain. Superseded votes are de-emphasized. */
-function VoteRow({ vote, superseded }: { vote: DetailVote; superseded: boolean }) {
+function VoteRow({
+  vote,
+  superseded,
+  scoring,
+}: {
+  vote: DetailVote;
+  superseded: boolean;
+  scoring?: CampaignConfig["scoring"];
+}) {
+  const decoded = formatVotePayloadSummary(scoring, vote);
   return (
     <TableRow
       className={superseded ? "opacity-50" : undefined}
@@ -179,19 +202,29 @@ function VoteRow({ vote, superseded }: { vote: DetailVote; superseded: boolean }
         </div>
       </TableCell>
       <TableCell>
-        {vote.scoringMode === "binary" ? (
-          vote.scoreBinary === "match" ? (
-            <ThumbsUp className="w-4 h-4 text-green-600" />
-          ) : vote.scoreBinary === "unsure" ? (
-            <HelpCircle className="w-4 h-4 text-yellow-600" />
-          ) : (
-            <ThumbsDown className="w-4 h-4 text-red-600" />
-          )
-        ) : (
-          <span className="font-mono">{vote.scoreNumeric}</span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {vote.scoringMode === "binary" ? (
+            vote.scoreBinary === "match" ? (
+              <ThumbsUp className="w-3.5 h-3.5 text-[#005B33]" />
+            ) : vote.scoreBinary === "unsure" ? (
+              <HelpCircle className="w-3.5 h-3.5 text-[#113682]" />
+            ) : (
+              <ThumbsDown className="w-3.5 h-3.5 text-[#E21C52]" />
+            )
+          ) : null}
+          <span className="text-xs font-medium text-[#0B152D]">{decoded}</span>
+        </div>
+        {Array.isArray(vote.reasonCodes) && vote.reasonCodes.length > 0 && (
+          <div className="flex flex-wrap gap-1 mt-1">
+            {vote.reasonCodes.map((rc) => (
+              <Badge key={rc} variant="outline" className="text-[10px] px-1.5 py-0 font-mono">
+                {rc}
+              </Badge>
+            ))}
+          </div>
         )}
       </TableCell>
-      <TableCell className="text-sm text-muted-foreground">{vote.scoringMode}</TableCell>
+      <TableCell className="text-xs font-mono text-muted-foreground">{vote.scoringMode}</TableCell>
       <TableCell className="text-xs font-mono">{vote.expertSelectedCode || "-"}</TableCell>
       <TableCell className="text-xs max-w-32 truncate">{vote.reviewerNotes || "-"}</TableCell>
       <TableCell className="text-xs text-muted-foreground">
@@ -243,12 +276,13 @@ function PairDetailDialog({
 }) {
   const [showSuperseded, setShowSuperseded] = useState(false);
 
-  const { data, isLoading } = useQuery<PairDetails>({
+  const { data, isLoading, isError, error } = useQuery<PairDetails>({
     queryKey: ["/api/pairs", pairId, "details"],
     queryFn: async () => {
-      const res = await fetch(`/api/pairs/${pairId}/details`);
-      if (!res.ok) throw new Error("Failed to fetch pair details");
-      return res.json();
+      const res = await fetch(`/api/pairs/${pairId}/details`, {
+        credentials: "include",
+      });
+      return readJsonOrThrow<PairDetails>(res);
     },
     enabled: !!pairId && open,
   });
@@ -276,6 +310,14 @@ function PairDetailDialog({
             <Skeleton className="h-24" />
             <Skeleton className="h-24" />
             <Skeleton className="h-32" />
+          </div>
+        ) : isError ? (
+          <div className="py-8 text-center space-y-2" data-testid="pair-detail-error">
+            <AlertTriangle className="w-8 h-8 text-[#E21C52] mx-auto" />
+            <p className="text-sm font-medium text-[#0B152D]">Unable to load pair details</p>
+            <p className="text-xs text-muted-foreground">
+              {formatApiError(error, "Please close and try again.")}
+            </p>
           </div>
         ) : data ? (
           <div className="space-y-6">
@@ -361,7 +403,12 @@ function PairDetailDialog({
                   </TableHeader>
                   <TableBody>
                     {activeVotes.map((vote) => (
-                      <VoteRow key={vote.id} vote={vote} superseded={false} />
+                      <VoteRow
+                        key={vote.id}
+                        vote={vote}
+                        superseded={false}
+                        scoring={campaign?.config?.scoring}
+                      />
                     ))}
                     {collapseSuperseded && (
                       <TableRow className="hover:bg-transparent">
@@ -386,7 +433,12 @@ function PairDetailDialog({
                     )}
                     {supersededVisible &&
                       supersededVotes.map((vote) => (
-                        <VoteRow key={vote.id} vote={vote} superseded />
+                        <VoteRow
+                          key={vote.id}
+                          vote={vote}
+                          superseded
+                          scoring={campaign?.config?.scoring}
+                        />
                       ))}
                   </TableBody>
                 </Table>
@@ -404,6 +456,8 @@ function PairDetailDialog({
 export default function ResultsBrowserPage() {
   const { id: campaignId } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
+  const { isAdmin } = useAuth();
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [consensus, setConsensus] = useState<string>("all");
@@ -415,7 +469,7 @@ export default function ResultsBrowserPage() {
   const [selectedPairId, setSelectedPairId] = useState<string | null>(null);
   const [sortField, setSortField] = useState<SortField>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [exportFormat, setExportFormat] = useState<"csv" | "tsv" | "json">("csv");
+  const [exportFormat, setExportFormat] = useState<"csv" | "tsv" | "json" | "sssom" | "html" | "md">("csv");
   const [isExporting, setIsExporting] = useState(false);
 
   // Multi-select evidence-tier filter, initialized from the URL so a filtered
@@ -454,11 +508,12 @@ export default function ResultsBrowserPage() {
   };
 
   const { data: campaign } = useQuery<Campaign>({
-    queryKey: ["/api/campaigns", campaignId],
+    queryKey: [`/api/campaigns/${campaignId}`],
     queryFn: async () => {
-      const res = await fetch(`/api/campaigns/${campaignId}`);
-      if (!res.ok) throw new Error("Failed to fetch campaign");
-      return res.json();
+      const res = await fetch(`/api/campaigns/${campaignId}`, {
+        credentials: "include",
+      });
+      return readJsonOrThrow<Campaign>(res);
     },
     enabled: !!campaignId,
   });
@@ -466,10 +521,16 @@ export default function ResultsBrowserPage() {
   // The reject/unsure/accept votes column only makes sense for binary campaigns.
   // For numeric campaigns the server returns positive/negative = 0, so deriving
   // unsure = voteCount - positive - negative would mislabel every numeric vote
-  // as "unsure" — show the plain vote count instead.
+  // as "unsure" - show the plain vote count instead.
   const isNumericCampaign = campaign?.config?.scoring?.mode === "numeric";
 
-  const { data: results, isLoading } = useQuery<ResultsResponse>({
+  const {
+    data: results,
+    isLoading,
+    isError: resultsError,
+    error: resultsErrorObj,
+    refetch: refetchResults,
+  } = useQuery<ResultsResponse>({
     queryKey: ["/api/campaigns", campaignId, "results", { page, search, consensus, minVotes, maxVotes }],
     queryFn: async () => {
       const params = new URLSearchParams({
@@ -481,9 +542,10 @@ export default function ResultsBrowserPage() {
       if (minVotes !== undefined) params.set("minVotes", minVotes.toString());
       if (maxVotes !== undefined) params.set("maxVotes", maxVotes.toString());
 
-      const res = await fetch(`/api/campaigns/${campaignId}/results?${params}`);
-      if (!res.ok) throw new Error("Failed to fetch results");
-      return res.json();
+      const res = await fetch(`/api/campaigns/${campaignId}/results?${params}`, {
+        credentials: "include",
+      });
+      return readJsonOrThrow<ResultsResponse>(res);
     },
     enabled: !!campaignId,
   });
@@ -565,17 +627,34 @@ export default function ResultsBrowserPage() {
     if (!campaignId) return;
     setIsExporting(true);
     try {
-      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${exportFormat}`);
-      if (!res.ok) throw new Error("Export failed");
+      const res = await fetch(`/api/campaigns/${campaignId}/export?format=${exportFormat}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`${res.status}: ${text || res.statusText}`);
+      }
+      const fallbackExt = exportFormat === "sssom" ? "sssom.tsv" : exportFormat;
+      const fallbackName = `${campaign?.name?.replace(/\s+/g, "_") ?? "export"}_export.${fallbackExt}`;
+      const filename = extractFilenameFromDisposition(
+        res.headers.get("Content-Disposition"),
+        fallbackName,
+      );
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${campaign?.name?.replace(/\s+/g, "_") ?? "export"}_export.${exportFormat}`;
+      a.download = filename;
+      document.body.appendChild(a);
       a.click();
+      document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err) {
-      console.error("Export error:", err);
+      toast({
+        title: "Export failed",
+        description: formatApiError(err, `Could not export ${exportFormat.toUpperCase()} results.`),
+        variant: "destructive",
+      });
     } finally {
       setIsExporting(false);
     }
@@ -584,23 +663,54 @@ export default function ResultsBrowserPage() {
   return (
     <div className="min-h-screen bg-background">
       <div className="max-w-7xl mx-auto p-6 space-y-6">
-        <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => setLocation("/admin/campaigns")}
-            data-testid="button-back"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Button>
-          <div>
-            <h1 className="text-xl font-semibold text-foreground">
-              Results Browser
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {campaign?.name || "Loading..."}
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Back to campaigns"
+              onClick={() => setLocation(isAdmin ? "/admin/campaigns" : "/")}
+              data-testid="button-back"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Button>
+            <div>
+              <h1 className="text-xl font-semibold text-foreground">
+                Results Browser
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {campaign?.name || "Loading..."}
+              </p>
+            </div>
           </div>
+          {campaignId && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="gap-1.5 border-[#113682]/30 text-[#113682]"
+                data-testid="link-results-to-report"
+              >
+                <Link href={`/campaigns/${campaignId}/report`}>
+                  <FileBarChart2 className="w-4 h-4" />
+                  Verification Report
+                </Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="gap-1.5"
+                data-testid="link-results-to-adjudicate"
+              >
+                <Link href={`/campaigns/${campaignId}/adjudicate`}>
+                  <Scale className="w-4 h-4" />
+                  Adjudicate
+                </Link>
+              </Button>
+            </div>
+          )}
         </div>
 
         <Card className="border-card-border">
@@ -723,6 +833,19 @@ export default function ResultsBrowserPage() {
                   <Skeleton key={i} className="h-12" />
                 ))}
               </div>
+            ) : resultsError ? (
+              <div className="p-12 text-center space-y-3" data-testid="results-error-state">
+                <AlertTriangle className="w-8 h-8 text-[#E21C52] mx-auto" />
+                <p className="text-sm font-medium text-[#0B152D]">
+                  Unable to load campaign results
+                </p>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                  {formatApiError(resultsErrorObj, "Please try again or check your permissions.")}
+                </p>
+                <Button variant="outline" size="sm" onClick={() => refetchResults()}>
+                  Try Again
+                </Button>
+              </div>
             ) : filterHidAll ? (
               <div className="p-12 text-center text-muted-foreground space-y-3">
                 <p>
@@ -732,7 +855,7 @@ export default function ResultsBrowserPage() {
                       .map((s) => EVIDENCE_TIER_META[s].label)
                       .join(", ")}
                   </span>{" "}
-                  on this page — adjust the filter.
+                  on this page - adjust the filter.
                 </p>
                 <Button
                   variant="outline"
@@ -799,8 +922,17 @@ export default function ResultsBrowserPage() {
                     {filteredPairs.map((row) => (
                       <TableRow
                         key={row.pair.id}
-                        className="cursor-pointer hover-elevate"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`View details for ${row.pair.sourceText}`}
+                        className="cursor-pointer hover-elevate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#113682]"
                         onClick={() => setSelectedPairId(row.pair.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedPairId(row.pair.id);
+                          }
+                        }}
                         data-testid={`row-pair-${row.pair.id}`}
                       >
                         <TableCell className="max-w-xs">
@@ -905,15 +1037,20 @@ export default function ResultsBrowserPage() {
         <div className="flex items-center justify-end gap-2">
           <Select
             value={exportFormat}
-            onValueChange={(v) => setExportFormat(v as "csv" | "tsv" | "json")}
+            onValueChange={(v) =>
+              setExportFormat(v as "csv" | "tsv" | "json" | "sssom" | "html" | "md")
+            }
           >
-            <SelectTrigger className="w-28" data-testid="select-export-format">
+            <SelectTrigger className="w-36" data-testid="select-export-format">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="csv">CSV</SelectItem>
               <SelectItem value="tsv">TSV</SelectItem>
               <SelectItem value="json">JSON</SelectItem>
+              <SelectItem value="sssom">SSSOM TSV</SelectItem>
+              <SelectItem value="html">HTML Report</SelectItem>
+              <SelectItem value="md">Markdown</SelectItem>
             </SelectContent>
           </Select>
           <Button

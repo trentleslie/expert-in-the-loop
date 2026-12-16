@@ -20,6 +20,9 @@ import {
   MoreVertical,
   Link2,
   Users,
+  FileBarChart2,
+  Scale,
+  Table2,
 } from "lucide-react";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
@@ -154,9 +157,9 @@ function CampaignCard({
   return (
     <Card className="border-card-border hover-elevate active-elevate-2 transition-all" data-testid={`card-campaign-${campaign.id}`}>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
           <div className="flex-1 min-w-0">
-            <CardTitle className="text-base font-medium truncate" data-testid={`text-campaign-name-${campaign.id}`}>
+            <CardTitle className="text-base font-medium line-clamp-2 sm:truncate" data-testid={`text-campaign-name-${campaign.id}`}>
               {campaign.name}
             </CardTitle>
             {campaign.description && (
@@ -165,7 +168,7 @@ function CampaignCard({
               </CardDescription>
             )}
           </div>
-          <div className="flex items-center gap-1 flex-shrink-0">
+          <div className="flex items-center gap-1 flex-wrap sm:flex-nowrap flex-shrink-0">
             <Badge
               variant="outline"
               className={`text-xs ${getStatusColor(campaign.status)}`}
@@ -185,6 +188,7 @@ function CampaignCard({
                     variant="ghost"
                     size="icon"
                     className="h-7 w-7"
+                    aria-label={`Campaign actions for ${campaign.name}`}
                     data-testid={`button-owner-menu-${campaign.id}`}
                   >
                     <MoreVertical className="w-4 h-4" />
@@ -229,7 +233,7 @@ function CampaignCard({
 
         <Link href={`/review/${campaign.id}`}>
           <Button
-            className="w-full gap-2"
+            className="w-full gap-2 bg-[#113682] hover:bg-[#0d2b69] text-white"
             disabled={campaign.status !== "active"}
             data-testid={`button-review-campaign-${campaign.id}`}
           >
@@ -237,6 +241,47 @@ function CampaignCard({
             <ArrowRight className="w-4 h-4" />
           </Button>
         </Link>
+
+        {canManage && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 border-t border-border">
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs gap-1 px-2 text-[#0B152D]"
+              data-testid={`link-home-results-${campaign.id}`}
+            >
+              <Link href={`/campaigns/${campaign.id}/results`}>
+                <Table2 className="w-3.5 h-3.5 text-[#113682]" />
+                Results
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs gap-1 px-2 text-[#113682] font-medium"
+              data-testid={`link-home-report-${campaign.id}`}
+            >
+              <Link href={`/campaigns/${campaign.id}/report`}>
+                <FileBarChart2 className="w-3.5 h-3.5" />
+                Report
+              </Link>
+            </Button>
+            <Button
+              asChild
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs gap-1 px-2 text-[#0B152D]"
+              data-testid={`link-home-adjudicate-${campaign.id}`}
+            >
+              <Link href={`/campaigns/${campaign.id}/adjudicate`}>
+                <Scale className="w-3.5 h-3.5 text-[#113682]" />
+                Adjudicate
+              </Link>
+            </Button>
+          </div>
+        )}
       </CardContent>
       {canManage && (
         <MembersDialog
@@ -389,7 +434,7 @@ export default function HomePage() {
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-medium text-foreground">Your campaigns</h2>
               {isAdmin && (
                 <Link href="/admin/campaigns">
@@ -425,7 +470,7 @@ export default function HomePage() {
                   <p className="text-sm text-muted-foreground text-center max-w-sm">
                     {isAdmin
                       ? "Create a campaign from Manage Campaigns, then share its link to invite reviewers."
-                      : "Open a campaign link shared by an owner to join it — your campaigns will show up here."}
+                      : "Open a campaign link shared by an owner to join it. Your campaigns will show up here."}
                   </p>
                 </CardContent>
               </Card>
@@ -445,7 +490,7 @@ export default function HomePage() {
                       key={i}
                       className="flex-1 bg-primary/20 rounded-t transition-all"
                       style={{ 
-                        height: `${Math.max(4, (day.count / Math.max(...stats.recentActivity.map(d => d.count))) * 100)}%`,
+                        height: `${Math.max(4, (day.count / Math.max(1, ...stats.recentActivity.map(d => d.count))) * 100)}%`,
                         opacity: 0.4 + (i / 14) * 0.6
                       }}
                       title={`${day.date}: ${day.count} reviews`}
