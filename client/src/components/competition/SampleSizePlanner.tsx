@@ -92,9 +92,11 @@ export function SampleSizePlanner({
   const [activeRequestSeq, setActiveRequestSeq] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const activeRequestKeyRef = useRef<string | null>(null);
 
   const invalidatePendingCalculation = () => {
     requestSeqRef.current += 1;
+    activeRequestKeyRef.current = null;
     setActiveRequestSeq(null);
     setResult(null);
     setComputedForKey(null);
@@ -115,6 +117,7 @@ export function SampleSizePlanner({
     },
     onSuccess: ({ data, seq, payload }) => {
       if (seq !== requestSeqRef.current) return;
+      activeRequestKeyRef.current = null;
       setActiveRequestSeq(null);
       setResult(data);
       setComputedForKey(planValuesKey(payload));
@@ -123,6 +126,7 @@ export function SampleSizePlanner({
     },
     onError: (err: unknown, vars) => {
       if (vars.seq !== requestSeqRef.current) return;
+      activeRequestKeyRef.current = null;
       setActiveRequestSeq(null);
       setErrorMsg(formatApiError(err, "Unable to compute sample size."));
     },
@@ -169,6 +173,7 @@ export function SampleSizePlanner({
     onDraftChange?.(payload);
 
     const seq = ++requestSeqRef.current;
+    activeRequestKeyRef.current = planValuesKey(payload);
     setActiveRequestSeq(seq);
     setErrorMsg(null);
     computeMutation.mutate({ payload, seq });
@@ -193,6 +198,7 @@ export function SampleSizePlanner({
       };
       onDraftChange?.(payload);
       const seq = ++requestSeqRef.current;
+      activeRequestKeyRef.current = planValuesKey(payload);
       setActiveRequestSeq(seq);
       setErrorMsg(null);
       computeMutation.mutate({ payload, seq });
@@ -310,12 +316,19 @@ export function SampleSizePlanner({
                   expectedPrevalence,
                   desiredCiWidth,
                 };
-                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                const nextKey = planValuesKey(nextPlan);
+                const valueChanged = next !== targetRaters;
+                if (
+                  (activeRequestSeq !== null && activeRequestKeyRef.current !== nextKey) ||
+                  (computedForKey !== null && computedForKey !== nextKey)
+                ) {
                   invalidatePendingCalculation();
                 }
                 setTargetRaters(next);
                 setRatersDraft(String(next));
-                onDraftChange?.(nextPlan);
+                if (valueChanged) {
+                  onDraftChange?.(nextPlan);
+                }
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-raters"
@@ -360,12 +373,19 @@ export function SampleSizePlanner({
                   expectedPrevalence,
                   desiredCiWidth,
                 };
-                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                const nextKey = planValuesKey(nextPlan);
+                const valueChanged = next !== expectedAgreement;
+                if (
+                  (activeRequestSeq !== null && activeRequestKeyRef.current !== nextKey) ||
+                  (computedForKey !== null && computedForKey !== nextKey)
+                ) {
                   invalidatePendingCalculation();
                 }
                 setExpectedAgreement(next);
                 setAgreementDraft(String(next));
-                onDraftChange?.(nextPlan);
+                if (valueChanged) {
+                  onDraftChange?.(nextPlan);
+                }
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-agreement"
@@ -410,12 +430,19 @@ export function SampleSizePlanner({
                   expectedPrevalence: next,
                   desiredCiWidth,
                 };
-                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                const nextKey = planValuesKey(nextPlan);
+                const valueChanged = next !== expectedPrevalence;
+                if (
+                  (activeRequestSeq !== null && activeRequestKeyRef.current !== nextKey) ||
+                  (computedForKey !== null && computedForKey !== nextKey)
+                ) {
                   invalidatePendingCalculation();
                 }
                 setExpectedPrevalence(next);
                 setPrevalenceDraft(String(next));
-                onDraftChange?.(nextPlan);
+                if (valueChanged) {
+                  onDraftChange?.(nextPlan);
+                }
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-prevalence"
@@ -460,12 +487,19 @@ export function SampleSizePlanner({
                   expectedPrevalence,
                   desiredCiWidth: next,
                 };
-                if (activeRequestSeq !== null || (computedForKey !== null && computedForKey !== planValuesKey(nextPlan))) {
+                const nextKey = planValuesKey(nextPlan);
+                const valueChanged = next !== desiredCiWidth;
+                if (
+                  (activeRequestSeq !== null && activeRequestKeyRef.current !== nextKey) ||
+                  (computedForKey !== null && computedForKey !== nextKey)
+                ) {
                   invalidatePendingCalculation();
                 }
                 setDesiredCiWidth(next);
                 setCiWidthDraft(String(next));
-                onDraftChange?.(nextPlan);
+                if (valueChanged) {
+                  onDraftChange?.(nextPlan);
+                }
               }}
               className="font-mono tabular-nums"
               data-testid="input-ss-ci-width"
