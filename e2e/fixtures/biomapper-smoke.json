@@ -1,0 +1,69 @@
+{
+  "entities": [
+    {
+      "source_id": "SYN:E2E_001",
+      "name": "Synthetic Glucosylceramide Epimer E2E",
+      "dataset": "synth_e2e_bundle",
+      "pair_type": "lipidomics",
+      "resolution_layer": "ai_assisted",
+      "chosen_kg_id": "LIPIDMAPS:SYNE2E01",
+      "chosen_kg_name": "HexCer(d18:1/24:1)",
+      "confidence": 0.61,
+      "reasoning": "Synthetic hexose headgroup ambiguity between glucosylceramide and galactosylceramide.",
+      "candidates": [
+        { "id": "LIPIDMAPS:SYNE2E01", "label": "HexCer(d18:1/24:1)", "dataset": "LIPIDMAPS", "score": 0.61, "isChosen": true },
+        { "id": "CHEBI:SYNE2E02", "label": "beta-D-glucosylceramide", "dataset": "CHEBI", "score": 0.56 }
+      ],
+      "resolution_certificate": {
+        "status": "AMBIGUOUS",
+        "tier": "C"
+      }
+    },
+    {
+      "source_id": "SYN:E2E_002",
+      "name": "Synthetic Homocysteine E2E",
+      "dataset": "synth_e2e_bundle",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYNE2E10",
+      "chosen_kg_name": "L-homocysteine",
+      "confidence": 0.82,
+      "reasoning": "Synthetic cross-reference between HMDB and ChEBI requires check.",
+      "candidates": [
+        { "id": "CHEBI:SYNE2E10", "label": "L-homocysteine", "dataset": "CHEBI", "score": 0.82, "isChosen": true },
+        { "id": "CHEBI:SYNE2E11", "label": "S-adenosyl-L-homocysteine", "dataset": "CHEBI", "score": 0.45 }
+      ],
+      "resolution_certificate": {
+        "status": "NEEDS_EXPERT_CHECK",
+        "tier": "B"
+      }
+    },
+    {
+      "source_id": "SYN:E2E_UNMAPPED",
+      "name": "Unmapped Synthetic Peptide E2E",
+      "dataset": "synth_e2e_bundle",
+      "pair_type": "proteomics",
+      "resolution_layer": "unspecified",
+      "mapping_status": "UNMAPPED",
+      "reasoning": "Synthetic unmapped peptide lacking authoritative reference accession."
+    },
+    {
+      "source_id": "SYN:E2E_WARMUP",
+      "name": "Synthetic Citrate Warmup E2E",
+      "dataset": "synth_e2e_bundle",
+      "pair_type": "metabolomics",
+      "resolution_layer": "authoritative_xref",
+      "chosen_kg_id": "CHEBI:SYNE2E99",
+      "chosen_kg_name": "citric acid",
+      "confidence": 0.99,
+      "reasoning": "Calibration baseline conjugate pair.",
+      "is_warmup": true,
+      "warmup_explanation": "Citrate is the conjugate base of citric acid (CHEBI:SYNE2E99).",
+      "resolution_certificate": {
+        "status": "VERIFIED",
+        "tier": "A",
+        "chosen_id": "CHEBI:SYNE2E99"
+      }
+    }
+  ]
+}

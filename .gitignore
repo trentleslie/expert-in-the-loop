@@ -20,3 +20,10 @@ q2q_*
 # Database backups
 *.dump
 backup.*
+
+# Playwright E2E artifacts and auth state
+playwright/.clerk/
+playwright-report/
+test-results/
+.env.e2e
+.env.e2e.local
