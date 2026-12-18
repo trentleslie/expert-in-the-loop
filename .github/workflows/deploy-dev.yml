@@ -5,6 +5,10 @@ on:
     branches: [dev]
   workflow_dispatch:  # Allow manual trigger
 
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -37,3 +41,56 @@ jobs:
           curl -sf http://localhost:5001 > /dev/null
           echo "Dev app healthy"
           DEPLOY_SCRIPT
+
+  e2e-dev:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check required Clerk dev secrets
+        id: check-secrets
+        env:
+          CLERK_DEV_PUBLISHABLE_KEY: ${{ secrets.CLERK_DEV_PUBLISHABLE_KEY }}
+          CLERK_DEV_SECRET_KEY: ${{ secrets.CLERK_DEV_SECRET_KEY }}
+        run: |
+          if [ -z "$CLERK_DEV_PUBLISHABLE_KEY" ] || [ -z "$CLERK_DEV_SECRET_KEY" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "CLERK_DEV_PUBLISHABLE_KEY / CLERK_DEV_SECRET_KEY not configured; skipping live dev E2E."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check-secrets.outputs.ready == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.check-secrets.outputs.ready == 'true'
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.check-secrets.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        if: steps.check-secrets.outputs.ready == 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite against dev.expertintheloop.io
+        if: steps.check-secrets.outputs.ready == 'true'
+        env:
+          E2E_BASE_URL: https://dev.expertintheloop.io
+          CLERK_PUBLISHABLE_KEY: ${{ secrets.CLERK_DEV_PUBLISHABLE_KEY }}
+          CLERK_SECRET_KEY: ${{ secrets.CLERK_DEV_SECRET_KEY }}
+        run: npm run test:e2e:dev
+
+      - name: Upload live dev Playwright report and traces
+        if: always() && steps.check-secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-dev-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
