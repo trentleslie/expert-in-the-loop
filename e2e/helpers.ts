@@ -92,12 +92,16 @@ export async function archiveCampaignSafe(
       page.getByRole("heading", { name: /Welcome back/i }),
     ).toBeVisible({ timeout: 20_000 });
     await page.evaluate(async (id) => {
-      await fetch(`/api/campaigns/${id}`, {
+      const res = await fetch(`/api/campaigns/${id}`, {
         method: "PATCH",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "archived" }),
       });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(`Archive failed with HTTP ${res.status}: ${body}`);
+      }
     }, campaignId);
   } catch (err) {
     console.warn(`Cleanup archive warning for ${campaignId}:`, err);

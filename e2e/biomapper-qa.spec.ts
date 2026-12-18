@@ -107,9 +107,9 @@ test.describe.serial("BioMapper Verification End-to-End QA", () => {
         (c: { name: string }) => c.name === uniqueName,
       );
       expect(created, "created campaign should exist in /api/campaigns").toBeTruthy();
+      createdCampaignId = created.id;
       expect(created.status).toBe("active");
       expect(created.totalPairs).toBe(3);
-      createdCampaignId = created.id;
 
       assertNoRuntimeErrors(guard);
     } finally {
@@ -176,37 +176,85 @@ test.describe.serial("BioMapper Verification End-to-End QA", () => {
       await page.getByTestId("button-primary-review-action").click();
       await expect(page.getByTestId("banner-warmup-feedback")).toBeVisible();
 
-      // Stage 1 live item: AI evidence locked in UI and stripped on exact rendered wire response.
+      // Stage 1 live item: guarantee a mapped item (skip UNMAPPED if served first) so all AI fields & candidates are exercised.
       await expect(page.getByTestId("panel-ai-locked")).toBeVisible();
       const stage1Response = await liveNextPairPromise;
-      const stage1Data = await stage1Response.json();
+      let stage1Data = await stage1Response.json();
+      if (stage1Data.pair.sourceId === "SYN:E2E_UNMAPPED") {
+        const skippedId = stage1Data.pair.id;
+        const mappedNextPairPromise = page.waitForResponse(async (res) => {
+          if (
+            !res.url().includes(`/api/campaigns/${createdCampaignId}/next-pair`) ||
+            res.request().method() !== "GET" ||
+            res.status() !== 200
+          ) {
+            return false;
+          }
+          const body = await res.json().catch(() => null);
+          return Boolean(
+            body && body.pair && !body.isWarmup && body.pair.id !== skippedId,
+          );
+        });
+        await page.getByTestId("button-skip").click();
+        stage1Data = await (await mappedNextPairPromise).json();
+        await expect(page.getByTestId("text-entity-source")).not.toContainText(
+          "Unmapped Synthetic Peptide E2E",
+        );
+      }
+
       expect(stage1Data.isWarmup).toBe(false);
       expect(stage1Data.aiRevealed).toBe(false);
+      expect(stage1Data.pair.sourceId).not.toBe("SYN:E2E_UNMAPPED");
       expect(stage1Data.pair.llmConfidence).toBeNull();
       expect(stage1Data.pair.llmReasoning).toBeNull();
       expect(stage1Data.pair.resolutionLayer).toBe("unspecified");
       expect(stage1Data.pair.resolutionCertificate).toBeNull();
-      if (Array.isArray(stage1Data.pair.candidates)) {
-        for (const c of stage1Data.pair.candidates) {
-          expect(c.score).toBeNull();
-          expect(c.isChosen).toBe(false);
-        }
+      expect(Array.isArray(stage1Data.pair.candidates)).toBe(true);
+      expect(stage1Data.pair.candidates.length).toBeGreaterThanOrEqual(2);
+      for (const c of stage1Data.pair.candidates) {
+        expect(c.score).toBeNull();
+        expect(c.isChosen).toBe(false);
       }
 
       const lockedSourceText = (
         await page.getByTestId("text-entity-source").innerText()
       ).trim();
 
-      // Stage 1 lock -> Stage 2 reveal.
+      // Stage 1 lock -> Stage 2 reveal: verify stripped AI fields & candidates return on the wire.
+      const revealPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/pairs/${stage1Data.pair.id}/reveal`) &&
+          res.request().method() === "POST" &&
+          res.status() === 200,
+      );
       await page.getByTestId("button-certificate-wrong_node").click();
       await page.getByTestId("button-primary-review-action").click();
+      const revealData = await (await revealPromise).json();
+      expect(revealData.aiRevealed).toBe(true);
+      expect(typeof revealData.pair.llmConfidence).toBe("number");
+      expect(revealData.pair.llmConfidence).toBeGreaterThan(0);
+      expect(typeof revealData.pair.llmReasoning).toBe("string");
+      expect(revealData.pair.llmReasoning.length).toBeGreaterThan(0);
+      expect(revealData.pair.resolutionLayer).not.toBe("unspecified");
+      expect(revealData.pair.resolutionCertificate).toBeTruthy();
+      expect(Array.isArray(revealData.pair.candidates)).toBe(true);
+      expect(revealData.pair.candidates.length).toBeGreaterThanOrEqual(2);
+      expect(
+        revealData.pair.candidates.some(
+          (c: { score: unknown }) => typeof c.score === "number" && c.score > 0,
+        ),
+      ).toBe(true);
+      expect(
+        revealData.pair.candidates.some(
+          (c: { isChosen: boolean }) => c.isChosen === true,
+        ),
+      ).toBe(true);
+
       await expect(page.getByTestId("panel-ai-locked")).toHaveCount(0);
       await expect(page.getByTestId("panel-ai-evidence-inline")).toBeVisible();
-      if (stage1Data.pair.sourceId !== "SYN:E2E_UNMAPPED") {
-        await expect(
-          page.getByTestId("card-resolution-certificate"),
-        ).toBeVisible();
-      }
+      await expect(
+        page.getByTestId("card-resolution-certificate"),
+      ).toBeVisible();
 
       // Reload persistence: revealed Stage 2 item remains pinned and unlocked.
       await page.reload();
@@ -218,6 +266,9 @@ test.describe.serial("BioMapper Verification End-to-End QA", () => {
       );
       await expect(page.getByTestId("panel-ai-locked")).toHaveCount(0);
       await expect(page.getByTestId("panel-ai-evidence-inline")).toBeVisible();
+      await expect(
+        page.getByTestId("card-resolution-certificate"),
+      ).toBeVisible();
 
       // Reason code required before submitting Wrong node in Stage 2.
       await page.getByTestId("button-primary-review-action").click();

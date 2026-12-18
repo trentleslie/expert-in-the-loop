@@ -44,15 +44,24 @@ test.describe("Mobile 390x844 Layout QA", () => {
               description: "Temporary campaign for mobile layout test",
             }),
           });
+          if (!createRes.ok) {
+            throw new Error(`Create mobile temp campaign failed: HTTP ${createRes.status}`);
+          }
           const created = await createRes.json();
-          await fetch(`/api/campaigns/${created.id}`, {
+          return created.id as string;
+        });
+
+        await page.evaluate(async (id) => {
+          const activateRes = await fetch(`/api/campaigns/${id}`, {
             method: "PATCH",
             credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status: "active" }),
           });
-          return created.id as string;
-        });
+          if (!activateRes.ok) {
+            throw new Error(`Activate mobile temp campaign failed: HTTP ${activateRes.status}`);
+          }
+        }, tempCampaignId);
       }
     } finally {
       await context.close();
