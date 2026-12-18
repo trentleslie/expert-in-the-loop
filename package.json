@@ -8,8 +8,11 @@
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
+    "check:e2e": "tsc --noEmit -p e2e/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e:local": "E2E_LOCAL_AUTH=1 playwright test",
+    "test:e2e:dev": "playwright test",
     "db:push": "drizzle-kit push"
   },
   "dependencies": {
@@ -79,7 +82,9 @@
     "zod-validation-error": "^3.4.0"
   },
   "devDependencies": {
+    "@clerk/testing": "2.3.21",
     "@electric-sql/pglite": "^0.6.1",
+    "@playwright/test": "1.66.1",
     "@replit/vite-plugin-cartographer": "^0.4.4",
     "@replit/vite-plugin-dev-banner": "^0.1.1",
     "@replit/vite-plugin-runtime-error-modal": "^0.0.3",
